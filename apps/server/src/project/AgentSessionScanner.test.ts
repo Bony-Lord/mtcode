@@ -3868,7 +3868,15 @@ describe("parseAgentSessionTranscript", () => {
             content: [
               {
                 type: "input_text",
-                text: '<mt_work_profile name="economy">Use fewer tokens.</mt_work_profile>\n\nInitialize Git and add a README.',
+                text: [
+                  "# AGENTS.md instructions for /tmp/project",
+                  "Private workspace instructions.",
+                  "",
+                  "## My request for Codex:",
+                  '<mt_work_profile name="economy">Use fewer tokens.</mt_work_profile>',
+                  "",
+                  "Initialize Git and add a README.",
+                ].join("\n"),
               },
             ],
           },

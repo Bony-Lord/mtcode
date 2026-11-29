@@ -192,7 +192,7 @@ describe("manual usage refresh", () => {
 });
 
 describe("limits refresh cooldown", () => {
-  it("refreshes Codex accounts independently and allows another check after one minute", async () => {
+  it("refreshes Codex accounts independently and allows another check after 30 seconds", async () => {
     using now = vi.spyOn(Date, "now").mockReturnValue(100_000);
     const environment = EnvironmentId.make("limits-multi-account");
     const first = ProviderInstanceId.make("codex-first");
@@ -205,9 +205,9 @@ describe("limits refresh cooldown", () => {
     now.mockReturnValue(110_000);
     pending.resolve("initial");
     await initial;
-    now.mockReturnValue(159_999);
+    now.mockReturnValue(129_999);
     expect(await refreshUsageLimits(environment, refresh, true, first)).toBeUndefined();
-    now.mockReturnValue(160_000);
+    now.mockReturnValue(130_000);
     expect(await refreshUsageLimits(environment, refresh, true, first)).toBe("current");
   });
 

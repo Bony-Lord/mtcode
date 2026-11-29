@@ -364,7 +364,7 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
   usageLimits: provider.usageLimits,
 });
 
-// Include every enabled login, even unreadable workspaces.
+// Include installed, enabled logins even when their quota is unreadable.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
   const workspaces = new Map<string, Set<string>>();
   for (const report of reports) {
@@ -399,7 +399,10 @@ export function providerUsageDisplaySource(
   }
   const logins = providers.filter(
     (provider) =>
-      provider.enabled && provider.driver === "codex" && provider.auth.status === "authenticated",
+      provider.enabled &&
+      provider.installed &&
+      provider.driver === "codex" &&
+      provider.auth.status === "authenticated",
   );
   const resolveKey = accountKeyResolver(logins.map(nativeReport));
   const key = resolveKey(nativeReport(selected));
@@ -539,7 +542,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   const resolveKey = accountKeyResolver(
     [...presentations.values()].flatMap((presentation) => [
       ...(presentation.serverConfig?.providers ?? [])
-        .filter((provider) => provider.enabled)
+        .filter((provider) => provider.enabled && provider.installed)
         .map(nativeReport),
       ...(presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) => source.accounts),
     ]),
@@ -1082,7 +1085,7 @@ export function collectProviderUsageLimits(
   const selected = providers.find((provider) => provider.instanceId === instanceId);
   if (!selected || !hasProviderUsageLimits(selected.driver, providers, sources)) return null;
   const resolveKey = accountKeyResolver([
-    ...providers.filter((provider) => provider.enabled).map(nativeReport),
+    ...providers.filter((provider) => provider.enabled && provider.installed).map(nativeReport),
     ...sources.flatMap((source) => source.accounts),
   ]);
   type NativeSnapshot = { provider: ServerProvider; limits: ServerProviderUsageLimits };

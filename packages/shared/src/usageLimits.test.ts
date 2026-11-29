@@ -196,6 +196,11 @@ it("displays native Codex quota only for the selected ChatGPT account and unambi
   };
   expect(providerUsageDisplaySource(managed, [managed, otherWorkspace])).toBe(managed);
   expect(providerUsageDisplaySource(managed, [managed, native, otherWorkspace])).toBe(managed);
+  const uninstalled = { ...native, installed: false };
+  expect(providerUsageDisplaySource(managed, [managed, uninstalled])).toBe(managed);
+  expect(
+    providerUsageDisplaySource(managed, [managed, native, { ...otherWorkspace, installed: false }]),
+  ).toBe(native);
   const knownWorkspace = { ...managed, auth: { ...managed.auth, workspaceId: "personal" } };
   expect(providerUsageDisplaySource(knownWorkspace, [knownWorkspace, native, otherWorkspace])).toBe(
     native,

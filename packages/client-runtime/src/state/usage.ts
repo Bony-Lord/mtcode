@@ -23,7 +23,7 @@ export function usageSummaryInput(
   return modelFilter === undefined ? input : { ...input, modelFilter };
 }
 
-export const CODEX_LIMITS_REFRESH_INTERVAL_MS = 60_000;
+export const CODEX_LIMITS_REFRESH_INTERVAL_MS = 30_000;
 
 export function canRefreshCodexLimits(provider: ServerProvider | undefined): boolean {
   return (

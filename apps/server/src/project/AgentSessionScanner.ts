@@ -383,8 +383,14 @@ function foldClaudeFields(fields: ClaudeFields, record: DecodedTranscriptRecord)
 const CODEX_IMPORTED_PROMPT_ENVELOPES =
   /^(?:\s*(?:<(mt_work_profile|environment_context|recommended_plugins|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>\n]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:)\s*)+/;
 
+// Legacy IDE prompts delimit the generated repository instructions with this heading.
+const CODEX_LEGACY_IDE_PREAMBLE =
+  /^\s*# AGENTS\.md instructions for [^\r\n]+\r?\n[\s\S]*?^## My request for Codex:[ \t]*(?:\r?\n|$)/m;
+
 function importedCodexPrompt(text: string): string {
-  return text.replace(CODEX_IMPORTED_PROMPT_ENVELOPES, "");
+  const legacy = CODEX_LEGACY_IDE_PREAMBLE.exec(text);
+  const prompt = legacy?.index === 0 ? text.slice(legacy[0].length) : text;
+  return prompt.replace(CODEX_IMPORTED_PROMPT_ENVELOPES, "");
 }
 
 function importedCodexImageNote(payload: NonNullable<DecodedTranscriptRecord["payload"]>): string {
