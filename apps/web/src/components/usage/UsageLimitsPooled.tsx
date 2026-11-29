@@ -648,6 +648,7 @@ function accountLimitRows(
     const providers = serverConfig?.providers ?? [];
     const profiles = providers.filter(
       (provider) =>
+        provider.installed &&
         !provider.instanceId.startsWith("codex-quota-") &&
         (includeAll ||
           (provider.enabled &&

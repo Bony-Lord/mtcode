@@ -144,6 +144,8 @@ const TranscriptRecord = Schema.Struct({
       role: Schema.optional(Schema.String),
       channel: Schema.optional(Schema.String),
       message: Schema.optional(Schema.String),
+      images: Schema.optional(Schema.Unknown),
+      local_images: Schema.optional(Schema.Unknown),
       model: Schema.optional(Schema.String),
       cwd: Schema.optional(Schema.String),
       history_base: Schema.optional(Schema.Unknown),
@@ -206,7 +208,13 @@ export interface AgentSessionThreadMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly createdAt: string;
+  readonly inlineImages?: readonly string[];
 }
+
+type CodexImportMessage = AgentSessionThreadMessage & {
+  readonly codexResponseUser: boolean;
+  readonly imageNote?: string;
+};
 
 export interface AgentSessionThread {
   readonly source: AgentSessionSource;
@@ -371,10 +379,41 @@ function foldClaudeFields(fields: ClaudeFields, record: DecodedTranscriptRecord)
   };
 }
 
-// Codex records setup context as user text ahead of the real request. Skip
-// these leading blocks when deriving a title; imported messages keep them.
-const CODEX_TITLE_PREAMBLE =
-  /^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/;
+// These are leading envelopes written by the clients into the provider transcript.
+const CODEX_IMPORTED_PROMPT_ENVELOPES =
+  /^(?:\s*(?:<(mt_work_profile|environment_context|recommended_plugins|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>\n]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:)\s*)+/;
+
+function importedCodexPrompt(text: string): string {
+  return text.replace(CODEX_IMPORTED_PROMPT_ENVELOPES, "");
+}
+
+function importedCodexImageNote(payload: NonNullable<DecodedTranscriptRecord["payload"]>): string {
+  const localImages = Array.isArray(payload.local_images)
+    ? payload.local_images.filter((path): path is string => typeof path === "string")
+    : [];
+  const count = (Array.isArray(payload.images) ? payload.images.length : 0) + localImages.length;
+  if (count === 0) return "";
+  const names = localImages.slice(0, 10).flatMap((path) => {
+    const name = path
+      .split(/[\\/]/)
+      .at(-1)
+      ?.replace(/[\r\n]/g, " ")
+      .trim()
+      .slice(0, 160);
+    return name ? [name] : [];
+  });
+  return `[Original image references: ${count}${names.length ? ` · ${names.join(", ")}` : ""}]`;
+}
+
+function visibleImportedMessage({
+  codexResponseUser: _codexResponseUser,
+  imageNote,
+  ...message
+}: CodexImportMessage): AgentSessionThreadMessage {
+  return imageNote
+    ? { ...message, text: [message.text, imageNote].filter(Boolean).join("\n\n") }
+    : message;
+}
 
 // Codex appends an entry per rename; like Codex, the newest nonempty name wins.
 function parseCodexThreadNames(contents: string): ReadonlyMap<string, string> {
@@ -403,7 +442,7 @@ function codexHistoryBase(records: ReadonlyArray<DecodedTranscriptRecord>) {
 }
 
 function deriveTitle(source: AgentSessionSource, text: string): string | undefined {
-  const request = source === "codex" ? text.replace(CODEX_TITLE_PREAMBLE, "") : text;
+  const request = source === "codex" ? importedCodexPrompt(text) : text;
   return request.trim().split("\n")[0]?.slice(0, 100).trim() || undefined;
 }
 
@@ -480,10 +519,8 @@ function parseAgentSessionRecords(
   let model = claudeFields.model ?? null;
   let derivedTitle: string | undefined;
   let hasCodexSessionId = false;
-  const messages: Array<AgentSessionThreadMessage & { readonly codexResponseUser: boolean }> = [];
-  let firstUserMessage:
-    | (AgentSessionThreadMessage & { readonly codexResponseUser: boolean })
-    | undefined;
+  const messages: CodexImportMessage[] = [];
+  let firstUserMessage: CodexImportMessage | undefined;
   const canonicalCodexResponseUserIndices = new Set<number>();
   let canonicalUserTextsInTurn = new Set<string>();
   let responseUsersInTurn: Array<{
@@ -518,7 +555,7 @@ function parseAgentSessionRecords(
         continue;
       }
       if (record.type === "event_msg" && record.payload?.type === "user_message") {
-        const text = record.payload.message?.trim() ?? "";
+        const text = importedCodexPrompt(record.payload.message ?? "").trim();
         if (text.length > 0) canonicalUserTextsInTurn.add(text);
         continue;
       }
@@ -528,7 +565,7 @@ function parseAgentSessionRecords(
         record.payload.role === "user"
       ) {
         const turnId = codexTurnId(record.payload.internal_chat_message_metadata_passthrough);
-        const text = extractText(record.payload.content);
+        const text = importedCodexPrompt(extractText(record.payload.content));
         if (turnId !== null && text.length > 0) {
           responseUsersInTurn.push({ index: recordIndex, turnId, text });
         }
@@ -538,9 +575,7 @@ function parseAgentSessionRecords(
   }
 
   let conversationMessageCount = 0;
-  const retainMessage = (
-    message: AgentSessionThreadMessage & { readonly codexResponseUser: boolean },
-  ) => {
+  const retainMessage = (message: CodexImportMessage) => {
     if (firstUserMessage === undefined && message.role === "user") {
       firstUserMessage = message;
     }
@@ -610,8 +645,19 @@ function parseAgentSessionRecords(
       continue;
     }
     if (record.type === "event_msg" && record.payload?.type === "user_message") {
-      const text = record.payload.message ?? "";
-      if (text.trim().length === 0) continue;
+      const text = importedCodexPrompt(record.payload.message ?? "");
+      const imageNote = importedCodexImageNote(record.payload);
+      if (text.trim().length === 0 && !imageNote) continue;
+      const inlineImages = Array.isArray(record.payload.images)
+        ? record.payload.images
+            .slice(0, 8)
+            .filter(
+              (source): source is string =>
+                typeof source === "string" &&
+                source.length <= 2_800_000 &&
+                /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(source),
+            )
+        : [];
       // Codex can duplicate prompts across formats; remove only matching response copies.
       for (let index = messages.length - 1; index >= 0; index--) {
         const message = messages[index];
@@ -626,6 +672,8 @@ function parseAgentSessionRecords(
       retainMessage({
         role: "user",
         text,
+        ...(imageNote ? { imageNote } : {}),
+        ...(inlineImages.length > 0 ? { inlineImages } : {}),
         createdAt: normalizeTimestamp(record.timestamp, fallbackTimestamp),
         codexResponseUser: false,
       });
@@ -640,7 +688,8 @@ function parseAgentSessionRecords(
       continue;
     }
 
-    const extractedText = extractText(record.payload.content);
+    const rawText = extractText(record.payload.content);
+    const extractedText = record.payload.role === "user" ? importedCodexPrompt(rawText) : rawText;
     if (extractedText.length === 0) continue;
     if (record.payload.role === "user" && canonicalCodexResponseUserIndices.has(recordIndex)) {
       continue;
@@ -657,12 +706,10 @@ function parseAgentSessionRecords(
   }
 
   if (messages.length === 0 && droppedMessageCount === 0) return "empty";
-  const visibleMessages = messages.map(
-    ({ codexResponseUser: _codexResponseUser, ...message }) => message,
-  );
+  const visibleMessages = messages.map(visibleImportedMessage);
   if (providerSessionId.trim().length === 0 || firstUserMessage === undefined) return null;
   const firstUserMessageRetained = messages.includes(firstUserMessage);
-  const { codexResponseUser: _codexResponseUser, ...visibleFirstUserMessage } = firstUserMessage;
+  const visibleFirstUserMessage = visibleImportedMessage(firstUserMessage);
   const retainedMessages = firstUserMessageRetained
     ? visibleMessages
     : [
@@ -712,7 +759,7 @@ function shouldRetainDecodedRecord(
     (record.type === "event_msg" && record.payload?.type === "user_message") ||
     (record.type === "response_item" &&
       record.payload?.type === "message" &&
-        record.payload.channel !== "analysis" &&
+      record.payload.channel !== "analysis" &&
       (record.payload.role === "user" || record.payload.role === "assistant"))
   );
 }

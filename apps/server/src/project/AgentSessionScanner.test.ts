@@ -3842,7 +3842,7 @@ describe("parseAgentSessionTranscript", () => {
     ]);
   });
 
-  it("preserves context markup in response-only Codex messages", () => {
+  it("removes client envelopes from response-only Codex messages", () => {
     const context = "<environment_context>\n<cwd>/tmp/project</cwd>\n</environment_context>";
     const thread = AgentSessionScanner.parseAgentSessionTranscript({
       contents: [
@@ -3865,7 +3865,12 @@ describe("parseAgentSessionTranscript", () => {
           payload: {
             type: "message",
             role: "user",
-            content: [{ type: "input_text", text: "Initialize Git and add a README." }],
+            content: [
+              {
+                type: "input_text",
+                text: '<mt_work_profile name="economy">Use fewer tokens.</mt_work_profile>\n\nInitialize Git and add a README.',
+              },
+            ],
           },
         }),
       ].join("\n"),
@@ -3877,8 +3882,32 @@ describe("parseAgentSessionTranscript", () => {
 
     expect(thread?.title).toBe("Initialize Git and add a README.");
     expect(thread?.messages.map((message) => message.text)).toEqual([
-      context,
       "Initialize Git and add a README.",
+    ]);
+  });
+
+  it("keeps an image-only Codex prompt without exposing paths or image data", () => {
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({ type: "session_meta", payload: { id: "codex-session" } }),
+        encodeTranscriptRecord({
+          type: "event_msg",
+          payload: {
+            type: "user_message",
+            message: "",
+            images: ["data:image/png;base64,AA=="],
+            local_images: ["C:\\private\\screenshot.png"],
+          },
+        }),
+      ].join("\n"),
+      source: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-25T08:00:00.000Z"),
+    });
+
+    expect(thread?.messages.map((message) => message.text)).toEqual([
+      "[Original image references: 2 · screenshot.png]",
     ]);
   });
 
@@ -3905,7 +3934,7 @@ describe("parseAgentSessionTranscript", () => {
     });
 
     expect(thread?.title).toBe("Fix the import titles");
-    expect(thread?.messages.map((message) => message.text)).toEqual([prompt]);
+    expect(thread?.messages.map((message) => message.text)).toEqual(["Fix the import titles"]);
   });
 
   it.each([

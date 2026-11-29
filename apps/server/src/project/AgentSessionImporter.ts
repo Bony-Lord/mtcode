@@ -8,14 +8,18 @@ import {
   AgentSessionImportProjectNotFoundError,
   AgentSessionScanError,
   AgentSessionSource,
+  ChatAttachmentId,
   EventId,
   MessageId,
+  MentionContextRecord,
   ProjectId,
   ProviderDriverKind,
+  SkillContextRecord,
   ThreadId,
   TurnItemId,
   type AgentSessionImportInput,
   type AgentSessionImportResult,
+  type ChatAttachment,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -30,10 +34,18 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import {
+  attachmentRelativePath,
+  chatAttachmentStableKey,
+  createDeterministicAttachmentId,
+} from "../attachmentStore.ts";
+import { ServerConfig } from "../config.ts";
+import { inferImageExtension, parseBase64DataUrl } from "../imageMime.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -108,12 +120,16 @@ function dateTime(value: string): DateTime.Utc {
 
 type HistoryMessage = Omit<AgentSessionScanner.AgentSessionThreadMessage, "role"> & {
   readonly role: AgentSessionScanner.AgentSessionThreadMessage["role"] | "reasoning";
+  readonly context?: OrchestrationV2ConversationMessage["context"];
 };
+
+const isImportedContextRecord = Schema.is(Schema.Union([SkillContextRecord, MentionContextRecord]));
 
 function messageEvents(input: {
   readonly threadId: ThreadId;
   readonly index: number;
   readonly message: HistoryMessage;
+  readonly attachments?: readonly ChatAttachment[];
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
   const suffix = String(input.index).padStart(6, "0");
@@ -159,7 +175,8 @@ function messageEvents(input: {
     nodeId: null,
     role: input.message.role,
     text: input.message.text,
-    attachments: [],
+    attachments: input.attachments ?? [],
+    ...(input.message.context === undefined ? {} : { context: input.message.context }),
     streaming: false,
     createdAt: at,
     updatedAt: at,
@@ -174,7 +191,8 @@ function messageEvents(input: {
           messageId,
           inputIntent: "turn_start",
           text: input.message.text,
-          attachments: [],
+          attachments: input.attachments ?? [],
+          ...(input.message.context === undefined ? {} : { context: input.message.context }),
         }
       : {
           ...common,
@@ -206,6 +224,65 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
+  const importedMessageEvents = Effect.fn("AgentSessionImporter.messageEvents")(function* (
+    threadId: ThreadId,
+    messages: readonly HistoryMessage[],
+  ) {
+    const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const path = yield* Effect.serviceOption(Path.Path);
+    const config = yield* Effect.serviceOption(ServerConfig);
+    let remainingBytes = 16 * 1024 * 1024;
+    return (yield* Effect.forEach(messages, (message, index) =>
+      Effect.gen(function* () {
+        const attachments: ChatAttachment[] = [];
+        if (Option.isSome(fs) && Option.isSome(path) && Option.isSome(config)) {
+          const messageId = MessageId.make(`${threadId}:${String(index).padStart(6, "0")}`);
+          for (const [imageIndex, source] of (message.inlineImages ?? []).entries()) {
+            const parsed = parseBase64DataUrl(source);
+            if (!parsed || parsed.base64.length > (remainingBytes * 4) / 3 + 4) continue;
+            const bytes = Buffer.from(parsed.base64, "base64");
+            if (bytes.length > remainingBytes || bytes.length === 0) continue;
+            const { mimeType } = parsed;
+            const validHeader =
+              (mimeType === "image/png" &&
+                bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") ||
+              (mimeType === "image/jpeg" && bytes.subarray(0, 3).toString("hex") === "ffd8ff") ||
+              (mimeType === "image/gif" && /^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6))) ||
+              (mimeType === "image/webp" &&
+                bytes.toString("ascii", 0, 4) === "RIFF" &&
+                bytes.toString("ascii", 8, 12) === "WEBP");
+            if (!validHeader) continue;
+            const name = `image-${imageIndex + 1}${inferImageExtension({ mimeType })}`;
+            const id = createDeterministicAttachmentId(
+              threadId,
+              chatAttachmentStableKey(messageId, imageIndex, bytes),
+            );
+            if (id === null) continue;
+            const attachment = {
+              type: "image" as const,
+              id: ChatAttachmentId.make(id),
+              mimeType,
+              name,
+              sizeBytes: bytes.length,
+            };
+            const relativePath = attachmentRelativePath(attachment);
+            if (!relativePath) continue;
+            const written = yield* fs.value
+              .writeFile(path.value.join(config.value.attachmentsDir, relativePath), bytes)
+              .pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+            if (written) {
+              remainingBytes -= bytes.length;
+              attachments.push(attachment);
+            }
+          }
+        }
+        return messageEvents({ threadId, index, message, attachments });
+      }),
+    )).flat();
+  });
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
   ) {
@@ -338,12 +415,10 @@ const make = Effect.gen(function* () {
                   occurredAt: now,
                   payload: thread,
                 },
-                ...transcript.messages.flatMap((message, index) =>
-                  messageEvents({ threadId, message, index }).map((event) => ({
-                    ...event,
-                    id: EventId.make(`${event.id}:${fingerprint}`),
-                  })),
-                ),
+                ...(yield* importedMessageEvents(threadId, transcript.messages)).map((event) => ({
+                  ...event,
+                  id: EventId.make(`${event.id}:${fingerprint}`),
+                })),
               ],
             });
             return { importedCount: 1, skippedCount: 0 };
@@ -589,9 +664,7 @@ const make = Effect.gen(function* () {
                     },
                   ]
                 : []),
-              ...thread.messages.flatMap((message, index) =>
-                messageEvents({ threadId, index, message }),
-              ),
+              ...(yield* importedMessageEvents(threadId, thread.messages)),
               {
                 id: EventId.make(`${IMPORT_EVENT_PREFIX}:provider-thread:${providerThreadId}`),
                 type: "provider-thread.updated",
@@ -711,17 +784,23 @@ const make = Effect.gen(function* () {
         Effect.scoped,
       );
     const reasoningIds = new Set(snapshot.reasoningMessageIds);
-    const messages = snapshot.messages.flatMap((message) =>
-      (message.role === "user" || message.role === "assistant") && message.text.trim() !== ""
+    const messages = snapshot.messages.flatMap((message) => {
+      const records =
+        message.role === "user"
+          ? (message.context?.records.filter(isImportedContextRecord) ?? [])
+          : [];
+      return (message.role === "user" || message.role === "assistant") &&
+        (message.text.trim() !== "" || records.length > 0)
         ? [
             {
               role: reasoningIds.has(message.id) ? ("reasoning" as const) : message.role,
               text: message.text,
               createdAt: DateTime.formatIso(message.createdAt),
+              ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
             },
           ]
-        : [],
-    );
+        : [];
+    });
     // Loading the session can take a while, and the thread is usable meanwhile.
     return yield* commit(messages);
   });

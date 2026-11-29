@@ -102,6 +102,49 @@ function candidate(
 
 const PI_MODEL_SELECTION = { instanceId: ProviderInstanceId.make("pi"), model: "default" };
 
+it.effect("persists inline transcript images as chat attachments", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const source = candidate(CODEX_MODEL_SELECTION, "inline-image");
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jUioAAAAASUVORK5CYII=";
+    const importer = yield* makeImporter([
+      {
+        ...source,
+        thread: {
+          ...source.thread,
+          messages: [
+            {
+              role: "user",
+              text: "Screenshot",
+              createdAt: timestamp,
+              inlineImages: [`data:image/png;base64,${png}`, "data:image/png;base64,AA=="],
+            },
+          ],
+        },
+      },
+    ]);
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      expect((yield* importer.run).importedCount).toBe(1);
+      const { messages, turnItems } = yield* projections.getThreadRecords(importId(source), [
+        "messages",
+        "turnItems",
+      ]);
+      const attachments = messages[0]?.attachments ?? [];
+      expect(attachments).toHaveLength(1);
+      expect(turnItems.find((item) => item.type === "user_message")).toMatchObject({ attachments });
+      const bytes = yield* fs.readFile(
+        path.join(config.attachmentsDir, `${attachments[0]!.id}.png`),
+      );
+      expect(Buffer.from(bytes).toString("base64")).toBe(png);
+    }).pipe(Effect.provide(ServerConfig.layerTest(root, { prefix: "mt-import-images-" })));
+  }).pipe(Effect.provide(persistence), Effect.provide(NodeServices.layer)),
+);
+
 // Pi threads are owned by their session file path, not the session UUID.
 const nativeId = ({ source }: ReturnType<typeof candidate>) =>
   source.provider === "pi" ? source.filePath : source.providerSessionId;

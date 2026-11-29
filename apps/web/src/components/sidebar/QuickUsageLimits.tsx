@@ -90,7 +90,9 @@ export function QuickUsageLimits({ onOpenUsage }: { readonly onOpenUsage: () => 
     : undefined;
   const provider =
     selection && !automatic
-      ? providers?.find((entry) => entry.instanceId === selection.instanceId)
+      ? providers?.find(
+          (entry) => entry.instanceId === selection.instanceId && entry.enabled && entry.installed,
+        )
       : undefined;
   const source = providerUsageDisplaySource(provider, providers ?? []);
   const limits = source?.usageLimits;

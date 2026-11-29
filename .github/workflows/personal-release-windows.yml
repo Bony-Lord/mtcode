@@ -6,7 +6,6 @@ on:
       version:
         description: Release version
         required: true
-        default: 0.1.68
         type: string
 
 permissions:
@@ -42,6 +41,7 @@ jobs:
       - name: Build Windows installer
         env:
           T3CODE_DESKTOP_VERSION: ${{ inputs.version }}
+          T3CODE_DESKTOP_DISTRO: munim
           T3CODE_DESKTOP_UPDATE_REPOSITORY: Bony-Lord/mtcode
         run: pnpm exec vp run dist:desktop:win:x64
 
@@ -55,11 +55,30 @@ jobs:
           $installers = @(Get-ChildItem -LiteralPath $releaseDir -Filter '*.exe' -File)
           if ($installers.Count -ne 1) { throw "Expected exactly one Windows installer, found $($installers.Count)" }
           $installer = $installers[0].FullName
+          if ($installers[0].Name -cne "MT-Code-$env:VERSION-x64.exe") {
+            throw "Unexpected installer name $($installers[0].Name)"
+          }
           $blockmap = "$installer.blockmap"
           $feed = Join-Path $releaseDir 'latest.yml'
           foreach ($path in @($installer, $blockmap, $feed)) {
             if (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) {
               throw "Missing release file $path"
+            }
+          }
+          $manifest = Get-Content -LiteralPath $feed -Raw
+          $stream = [IO.File]::OpenRead($installer)
+          try { $sha512 = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData($stream)) }
+          finally { $stream.Dispose() }
+          foreach ($expected in @(
+            "version: $env:VERSION",
+            "path: $($installers[0].Name)",
+            "  - url: $($installers[0].Name)",
+            "    size: $($installers[0].Length)",
+            "sha512: $sha512",
+            "    sha512: $sha512"
+          )) {
+            if (($manifest -split '\r?\n') -cnotcontains $expected) {
+              throw "Update manifest does not match the installer: $expected"
             }
           }
           $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()

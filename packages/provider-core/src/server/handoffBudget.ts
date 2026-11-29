@@ -222,7 +222,8 @@ export function historyCost(
   );
 }
 
-const MAX_LISTED_OMITTED_ITEMS = 20;
+// Full omitted IDs remain in handoff metadata. Only recent references need prompt space.
+const MAX_LISTED_OMITTED_ITEMS = 4;
 
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
