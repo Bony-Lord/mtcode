@@ -222,7 +222,10 @@ describe("DesktopClerk", () => {
         Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
         Effect.provideService(ElectronApp.ElectronApp, electronApp),
         Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
-        Effect.provideService(DesktopWindow.DesktopWindow, unusedDesktopWindow),
+        Effect.provideService(DesktopWindow.DesktopWindow, {
+          ...unusedDesktopWindow,
+          activate: electronWindow.reveal(window as unknown as Electron.BrowserWindow),
+        }),
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
       );
     },
@@ -334,7 +337,10 @@ describe("DesktopClerk", () => {
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
       Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
       Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
-      Effect.provideService(DesktopWindow.DesktopWindow, unusedDesktopWindow),
+      Effect.provideService(DesktopWindow.DesktopWindow, {
+        ...unusedDesktopWindow,
+        activate: electronWindow.reveal(mainWindow as unknown as Electron.BrowserWindow),
+      }),
     );
   });
 
@@ -383,9 +389,8 @@ describe("DesktopClerk", () => {
         Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
         Effect.provideService(DesktopWindow.DesktopWindow, {
           ...unusedDesktopWindow,
-          revealOrCreateMain: Effect.sync(() => {
+          activate: Effect.sync(() => {
             revealed.push(mainWindow);
-            return mainWindow as unknown as Electron.BrowserWindow;
           }),
         }),
       );

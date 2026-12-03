@@ -200,9 +200,7 @@ export const make = Effect.gen(function* () {
           url = null;
         }
         if (url === null) {
-          const existing = yield* electronWindow.main;
-          if (Option.isSome(existing)) yield* electronWindow.reveal(existing.value);
-          else yield* desktopWindow.revealOrCreateMain;
+          yield* desktopWindow.activate;
           return;
         }
 

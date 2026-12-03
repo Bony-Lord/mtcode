@@ -85,16 +85,16 @@ export const make = Effect.gen(function* () {
       iconPath,
       tooltip: environment.displayName,
       onClick: () => {
-        void runPromise(desktopWindow.revealOrCreateMain);
+        void runPromise(desktopWindow.activate);
       },
       onDoubleClick: () => {
-        void runPromise(desktopWindow.revealOrCreateMain);
+        void runPromise(desktopWindow.activate);
       },
       menuItems: [
         {
           label: `Open ${environment.displayName}`,
           click: () => {
-            void runPromise(desktopWindow.revealOrCreateMain);
+            void runPromise(desktopWindow.activate);
           },
         },
         {

@@ -1273,51 +1273,80 @@ it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   }),
 );
 
-it.effect("reopens Codex on the updated adapter without interrupting pending work", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const runtimeIdentity = yield* Ref.make<object>({});
-    const pendingWork = yield* Ref.make(false);
+it.effect.each(["configuration change", "HTTP 400"] as const)(
+  "reopens Codex after %s without interrupting pending work",
+  (reason) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const runtimeIdentity = yield* Ref.make<object>({});
+      const pendingWork = yield* Ref.make(false);
 
-    yield* Effect.gen(function* () {
-      const eventSink = yield* EventSink.EventSinkV2;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const threadId = ThreadId.make("thread-provider-session-manager-codex-route-change");
-      const providerSessionId = yield* idAllocator.allocate.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-        threadId,
-      });
-      yield* eventSink.write({
-        events: [
-          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
-        ],
-      });
-      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
-      const original = yield* open;
-      assert.strictEqual(yield* open, original);
-      yield* Ref.set(pendingWork, true);
-      yield* Ref.set(runtimeIdentity, {});
-      const blocked = yield* Effect.result(open);
-      assert.equal(blocked._tag, "Failure");
-      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("thread-provider-session-manager-codex-route-change");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const original = yield* open;
+        assert.strictEqual(yield* open, original);
+        yield* Ref.set(pendingWork, true);
+        if (reason === "HTTP 400") {
+          const subscription = yield* original.subscribeEvents!;
+          const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+          assert.isDefined(events);
+          yield* Queue.offer(events!, {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId: idAllocator.derive.providerThread({
+              driver: CODEX_DRIVER,
+              nativeThreadId: "native-bad-request-thread",
+            }),
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId: "native-bad-request-turn",
+            }),
+            runOrdinal: 1,
+            failureItemOrdinal: 1,
+            status: "failed",
+            failure: makeProviderFailure({
+              message: "Codex returned HTTP 400 (Bad Request).",
+              code: "codex_http_400",
+            }),
+            threadDisposition: "reusable",
+          });
+          assert.equal((yield* Stream.runHead(subscription.events))._tag, "Some");
+        } else {
+          yield* Ref.set(runtimeIdentity, {});
+        }
+        const blocked = yield* Effect.result(open);
+        assert.equal(blocked._tag, "Failure");
+        assert.equal((yield* Ref.get(state)).openCount, 1);
 
-      yield* Ref.set(pendingWork, false);
-      const replacement = yield* open;
-      assert.notStrictEqual(replacement, original);
-      assert.strictEqual(yield* open, replacement);
-      assert.equal((yield* Ref.get(state)).openCount, 2);
-    }).pipe(
-      Effect.provide(
-        layerTest({
-          state,
-          idleTimeoutMs: 60_000,
-          runtimeIdentity,
-          hasPendingBackgroundWork: Ref.get(pendingWork),
-        }),
-      ),
-    );
-  }),
+        yield* Ref.set(pendingWork, false);
+        const replacement = yield* open;
+        assert.notStrictEqual(replacement, original);
+        assert.strictEqual(yield* open, replacement);
+        assert.equal((yield* Ref.get(state)).openCount, 2);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            runtimeIdentity,
+            hasPendingBackgroundWork: Ref.get(pendingWork),
+          }),
+        ),
+      );
+    }),
 );
 
 it.effect(

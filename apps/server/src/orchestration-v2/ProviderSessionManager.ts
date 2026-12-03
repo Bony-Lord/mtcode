@@ -47,6 +47,7 @@ import {
   providerTurnsTotal,
   withMetrics,
 } from "../observability/Metrics.ts";
+import { CODEX_OPAQUE_BAD_REQUEST } from "../provider/CodexManagedErrors.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -519,6 +520,8 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      const codexRuntimesToReconnect =
+        new WeakSet<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
@@ -2809,6 +2812,14 @@ export const layerWithOptions = (
             }
             const tracked = retryStalls.track(nativeEvent);
             const event = tracked.event;
+            if (
+              event.type === "turn.terminal" &&
+              event.driver === "codex" &&
+              event.status === "failed" &&
+              event.failure.code === CODEX_OPAQUE_BAD_REQUEST
+            ) {
+              codexRuntimesToReconnect.add(entry.runtime);
+            }
             const armRetryStall = retryStalls.update(tracked);
             const releaseLiveOutput =
               event.type === "turn_item.updated" &&
@@ -3018,11 +3029,15 @@ export const layerWithOptions = (
               const configurationChanged =
                 currentAdapter !== undefined &&
                 currentAdapter.runtimeIdentity !== live?.runtimeIdentity;
+              const reconnectCodex =
+                live !== undefined && codexRuntimesToReconnect.has(live.runtime);
               if (live !== undefined) {
-                if (configurationChanged) {
+                if (configurationChanged || reconnectCodex) {
                   yield* releaseIdleForConfigurationChange(
                     live,
-                    "Codex configuration changed; reopening the provider session.",
+                    reconnectCodex
+                      ? "Reopening the Codex session after HTTP 400."
+                      : "Codex configuration changed; reopening the provider session.",
                     input.threadId,
                   );
                 } else {
@@ -3031,12 +3046,13 @@ export const layerWithOptions = (
               }
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
-                if (configurationChanged) {
+                if (configurationChanged || reconnectCodex) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId,
                     providerSessionId: input.providerSessionId,
-                    cause:
-                      "Codex configuration changed. Wait for the previous session's work to finish before sending.",
+                    cause: reconnectCodex
+                      ? "Codex needs to reconnect after HTTP 400. Wait for the work in its current session to finish before sending."
+                      : "Codex configuration changed. Wait for the previous session's work to finish before sending.",
                   });
                 }
                 const attached = existing.attachedThreadIds.has(input.threadId);

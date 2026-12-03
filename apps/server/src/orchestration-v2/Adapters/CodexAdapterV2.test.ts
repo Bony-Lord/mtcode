@@ -4741,6 +4741,79 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("marks an opaque HTTP 400 for reconnection without resending the turn", () =>
+    Effect.gen(function* () {
+      const scenario = "codex-opaque-http-400";
+      const nativeThreadId = "native-http-400-thread";
+      const nativeTurnId = "native-http-400-turn";
+      const prompt = "Continue.";
+      const error = {
+        message: JSON.stringify({
+          status: 400,
+          error: { message: "Bad Request", type: null, code: null, param: null },
+        }),
+        codexErrorInfo: "other",
+      };
+      const starts: unknown[] = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "error",
+                params: { threadId: nativeThreadId, turnId: nativeTurnId, willRetry: false, error },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: { ...makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }), error },
+                },
+              },
+            },
+          ],
+        }),
+        () => Effect.void,
+        (method, params) =>
+          Effect.sync(() => {
+            if (method === "turn/start") starts.push(params);
+          }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          text: prompt,
+          attemptId: RunAttemptId.make(scenario),
+        }),
+      );
+      yield* harness.firstTerminal;
+      const terminal = harness.terminalEvents()[0];
+      assert.equal(terminal?.status, "failed");
+      if (terminal?.status !== "failed") return;
+      assert.equal(terminal.failure.code, "codex_http_400");
+      assert.isFalse(terminal.failure.retryable);
+      assert.equal(terminal.threadDisposition, "reusable");
+      assert.lengthOf(starts, 1);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("ends a Codex turn that was accepted but never produced model output", () =>
     Effect.gen(function* () {
       const scenario = "codex-no-output";

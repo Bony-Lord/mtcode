@@ -20,7 +20,11 @@ import {
   MANAGED_CODEX_MODEL_PROVIDER,
   type CodexEffectiveRuntime,
 } from "../../provider/CodexManagedRuntime.ts";
-import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
+import {
+  classifyCodexManagedError,
+  CODEX_OPAQUE_BAD_REQUEST,
+  isOpaqueCodexBadRequest,
+} from "../../provider/CodexManagedErrors.ts";
 import {
   isCodexModelAtCapacity,
   isCodexSharingEligibilityFailure,
@@ -1302,6 +1306,15 @@ function withCodexManagedFailure(
 ): OrchestrationV2ProviderFailure {
   const managed = classifyCodexManagedError(nativeError);
   if (managed === undefined) {
+    if (failure.code === "other" && isOpaqueCodexBadRequest(failure.message)) {
+      return {
+        ...failure,
+        code: CODEX_OPAQUE_BAD_REQUEST,
+        message:
+          "Codex returned HTTP 400 (Bad Request). Send a new message to reconnect and keep this conversation.",
+        retryable: false,
+      };
+    }
     return failure.class !== "usage_limit" && isCodexModelAtCapacity(failure.message)
       ? { ...failure, class: "provider_error", code: "serverOverloaded" }
       : failure;

@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import { DesktopSnapShotId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, DesktopSnapShotId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -122,7 +122,7 @@ function makeFakeBrowserWindow() {
     isMaximized: vi.fn(() => false),
     isMinimized: vi.fn(() => false),
     isVisible: vi.fn(() => true),
-    loadURL: vi.fn(() => Promise.resolve()),
+    loadURL: vi.fn((_url: string) => Promise.resolve()),
     maximize: vi.fn(),
     on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
       windowListeners.set(eventName, listener);
@@ -174,7 +174,7 @@ function makeFakeBrowserWindow() {
 }
 
 const layerDesktopClientSettings = Layer.mock(DesktopClientSettings.DesktopClientSettings)({
-  get: Effect.succeedNone,
+  get: Effect.succeedSome({ ...DEFAULT_CLIENT_SETTINGS, externalBrowserPrivate: false }),
 });
 
 const layerElectronApp = Layer.mock(ElectronApp.ElectronApp)({
@@ -361,6 +361,7 @@ function layerTest(input: {
   readonly destroyAll?: Effect.Effect<void>;
   readonly onWindowCreate?: Effect.Effect<void>;
   readonly openedExternalUrls?: unknown[];
+  readonly onExternalOpen?: () => void;
   readonly onCopyText?: (text: string) => Effect.Effect<void>;
   readonly onPopupTemplate?: (input: ElectronMenu.ElectronMenuTemplateInput) => Effect.Effect<void>;
   readonly previewZoomReapplies?: number[];
@@ -471,6 +472,7 @@ function layerTest(input: {
           openExternal: (url) =>
             Effect.sync(() => {
               input.openedExternalUrls?.push(url);
+              input.onExternalOpen?.();
               return true;
             }),
           openSystemSettings: () => Effect.succeed(true),
@@ -786,6 +788,36 @@ describe("DesktopWindow", () => {
         )?.[1];
         assert.isDefined(listener);
         listener?.();
+        yield* Effect.promise(() => painted.promise);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            window: fake.window,
+            createCount,
+            mainWindow,
+            platform: "win32",
+            onReveal: () => painted.resolve(),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("waits for the local backend when Windows is activated before its first window", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const painted = Promise.withResolvers<void>();
+      yield* Effect.gen(function* () {
+        const windows = yield* DesktopWindow.DesktopWindow;
+        yield* windows.activate;
+        yield* windows.activate;
+        assert.equal(yield* Ref.get(createCount), 0);
+        yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        assert.equal(yield* Ref.get(createCount), 1);
+        assert.equal(fake.loadURL.mock.calls.length, 1);
+        fake.windowListeners.get("ready-to-show")?.();
         yield* Effect.promise(() => painted.promise);
       }).pipe(
         Effect.provide(
@@ -1853,11 +1885,13 @@ describe("DesktopWindow", () => {
       const createCount = yield* Ref.make(0);
       const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
       const openedExternalUrls: unknown[] = [];
+      const externalOpened = Promise.withResolvers<void>();
       const layer = layerTest({
         window: fakeWindow.window,
         createCount,
         mainWindow,
         openedExternalUrls,
+        onExternalOpen: () => externalOpened.resolve(),
       });
 
       yield* Effect.gen(function* () {
@@ -1888,7 +1922,7 @@ describe("DesktopWindow", () => {
           },
           "https://accounts.microsoft.com/oauth",
         );
-        yield* Effect.promise(() => Promise.resolve());
+        yield* Effect.promise(() => externalOpened.promise);
 
         assert.isTrue(prevented);
         assert.deepEqual(openedExternalUrls, ["https://accounts.microsoft.com/oauth"]);

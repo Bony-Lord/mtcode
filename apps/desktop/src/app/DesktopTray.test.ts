@@ -69,12 +69,12 @@ const makeElectronAppLayer = (onQuit?: () => Effect.Effect<void>) =>
     on: () => Effect.void,
   } satisfies ElectronApp.ElectronApp["Service"]);
 
-const makeDesktopWindowLayer = (onRevealOrCreateMain?: () => Effect.Effect<void>) =>
+const makeDesktopWindowLayer = (onActivate?: () => Effect.Effect<void>) =>
   Layer.succeed(DesktopWindow.DesktopWindow, {
     createMain: Effect.die("unexpected createMain"),
     ensureMain: Effect.die("unexpected ensureMain"),
-    revealOrCreateMain: onRevealOrCreateMain ? onRevealOrCreateMain() : Effect.succeed({} as any),
-    activate: Effect.void,
+    revealOrCreateMain: Effect.die("unexpected revealOrCreateMain"),
+    activate: onActivate?.() ?? Effect.void,
     createMainIfBackendReady: Effect.void,
     showConnectingSplash: Effect.void,
     handleBackendReady: () => Effect.void,
@@ -89,56 +89,51 @@ const makeDesktopWindowLayer = (onRevealOrCreateMain?: () => Effect.Effect<void>
   } satisfies DesktopWindow.DesktopWindow["Service"]);
 
 describe("DesktopTray", () => {
-  it.effect(
-    "configures tray icon and menu on win32 and invokes revealOrCreateMain on open actions",
-    () =>
-      Effect.gen(function* () {
-        const createdOptions = yield* Deferred.make<ElectronTray.ElectronTrayCreateOptions>();
-        const clickDeferred = yield* Deferred.make<void>();
-        const quitDeferred = yield* Deferred.make<void>();
+  it.effect("configures tray icon and menu on win32 and activates the app on open actions", () =>
+    Effect.gen(function* () {
+      const createdOptions = yield* Deferred.make<ElectronTray.ElectronTrayCreateOptions>();
+      const clickDeferred = yield* Deferred.make<void>();
+      const quitDeferred = yield* Deferred.make<void>();
 
-        const testLayer = DesktopTray.layer.pipe(
-          Layer.provideMerge(makeElectronTrayLayer(createdOptions)),
-          Layer.provideMerge(desktopAssetsLayer),
-          Layer.provideMerge(makeEnvironmentLayer("win32")),
-          Layer.provideMerge(
-            makeElectronAppLayer(() => Deferred.succeed(quitDeferred, void 0).pipe(Effect.asVoid)),
-          ),
-          Layer.provideMerge(
-            makeDesktopWindowLayer(() =>
-              Deferred.succeed(clickDeferred, void 0).pipe(Effect.asVoid),
-            ),
-          ),
-          Layer.provideMerge(NodeServices.layer),
-        );
+      const testLayer = DesktopTray.layer.pipe(
+        Layer.provideMerge(makeElectronTrayLayer(createdOptions)),
+        Layer.provideMerge(desktopAssetsLayer),
+        Layer.provideMerge(makeEnvironmentLayer("win32")),
+        Layer.provideMerge(
+          makeElectronAppLayer(() => Deferred.succeed(quitDeferred, void 0).pipe(Effect.asVoid)),
+        ),
+        Layer.provideMerge(
+          makeDesktopWindowLayer(() => Deferred.succeed(clickDeferred, void 0).pipe(Effect.asVoid)),
+        ),
+        Layer.provideMerge(NodeServices.layer),
+      );
 
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const tray = yield* DesktopTray.DesktopTray;
-            assert.isFalse(yield* tray.isAvailable);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const tray = yield* DesktopTray.DesktopTray;
+          assert.isFalse(yield* tray.isAvailable);
 
-            yield* tray.configure;
+          yield* tray.configure;
 
-            const options = yield* Deferred.await(createdOptions);
-            assert.equal(options.iconPath, "C:/path/to/icon.ico");
-            assert.equal(options.tooltip, "T3 Code");
-            assert.isDefined(options.menuItems);
-            const menuItems = options.menuItems ?? [];
-            assert.equal(menuItems.length, 3);
-            assert.equal(menuItems[0]?.label, "Open T3 Code");
-            assert.equal(menuItems[2]?.label, "Quit T3 Code");
-            assert.isTrue(yield* tray.isAvailable);
+          const options = yield* Deferred.await(createdOptions);
+          assert.equal(options.iconPath, "C:/path/to/icon.ico");
+          assert.equal(options.tooltip, "T3 Code");
+          assert.isDefined(options.menuItems);
+          const menuItems = options.menuItems ?? [];
+          assert.equal(menuItems.length, 3);
+          assert.equal(menuItems[0]?.label, "Open T3 Code");
+          assert.equal(menuItems[2]?.label, "Quit T3 Code");
+          assert.isTrue(yield* tray.isAvailable);
 
-            // Click on tray invokes revealOrCreateMain
-            options.onClick?.();
-            yield* Deferred.await(clickDeferred);
+          options.onClick?.();
+          yield* Deferred.await(clickDeferred);
 
-            // Click on Quit invokes electronApp.quit
-            menuItems[2]?.click?.();
-            yield* Deferred.await(quitDeferred);
-          }),
-        ).pipe(Effect.provide(testLayer));
-      }),
+          // Click on Quit invokes electronApp.quit
+          menuItems[2]?.click?.();
+          yield* Deferred.await(quitDeferred);
+        }),
+      ).pipe(Effect.provide(testLayer));
+    }),
   );
 
   it.effect("skips configuring tray on darwin", () =>

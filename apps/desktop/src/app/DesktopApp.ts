@@ -282,6 +282,8 @@ const startLocalBackend = Effect.gen(function* () {
   return true;
 }).pipe(Effect.withSpan("desktop.startLocalBackend"));
 
+const decodeServerSettings = Schema.decodeEffect(Schema.fromJsonString(ServerSettings));
+
 const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: boolean) {
   const state = yield* DesktopState.DesktopState;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -320,6 +322,7 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   const config = yield* primaryBackend.currentConfig;
   if (
     !environment.isDevelopment &&
+    environment.platform !== "win32" &&
     !settings.wslOnly &&
     Option.isSome(config) &&
     Option.isNone(config.value.preflightFailure)
@@ -334,7 +337,7 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
     const raw = yield* fileSystem
       .readFileString(environment.serverSettingsPath)
       .pipe(Effect.orElseSucceed(() => "{}"));
-    const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(ServerSettings))(raw).pipe(
+    const decoded = yield* decodeServerSettings(raw).pipe(
       Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
     );
     // ensureDaemon keeps ComputerHistoryOperationError in the error channel so
@@ -477,11 +480,7 @@ const scopedProgram = Effect.scoped(
         // receives SIGTERM instead of surviving or being hard-killed.
         const history = yield* ComputerHistoryManager.ComputerHistoryManager;
         yield* history.stopDaemon().pipe(Effect.ignore);
-        // Stop every backend in the pool, not just the primary. The
-        // electronApp.quit() path can race ahead of the layer-scope
-        // cascade, so leaving the WSL instance for its parent scope
-        // finalizer means it gets hard-killed by the OS instead of
-        // receiving SIGTERM + grace. Upstream's helper also bounds the wait.
+        // Quit can overtake finalizers; stop all backends while they can still exit gracefully.
         yield* stopAllPoolInstances();
       }).pipe(
         Effect.ensuring(rendererHistory.shutdown),

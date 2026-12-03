@@ -1,5 +1,19 @@
 import { assert, it } from "@effect/vitest";
-import { classifyCodexManagedError } from "./CodexManagedErrors.ts";
+import { classifyCodexManagedError, isOpaqueCodexBadRequest } from "./CodexManagedErrors.ts";
+
+it("recognizes the opaque HTTP 400 without matching structured provider failures", () => {
+  const opaque = { message: "Bad Request", type: null, code: null, param: null };
+  assert.isTrue(isOpaqueCodexBadRequest(JSON.stringify({ status: 400, error: opaque })));
+  assert.isFalse(isOpaqueCodexBadRequest("HTTP 400 Bad Request"));
+  for (const [status, error] of [
+    [400, { ...opaque, code: "invalid_request_error" }],
+    [400, { ...opaque, param: "input" }],
+    [403, opaque],
+    [429, opaque],
+  ] as const) {
+    assert.isFalse(isOpaqueCodexBadRequest(JSON.stringify({ status, error })));
+  }
+});
 it("maps streamed failures to safe actionable messages and reconnect decisions", () => {
   assert.deepEqual(
     classifyCodexManagedError({

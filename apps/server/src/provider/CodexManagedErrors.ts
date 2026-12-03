@@ -5,6 +5,28 @@ import {
   isCodexSharingEligibilityFailure,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 
+import * as Schema from "effect/Schema";
+
+export const CODEX_OPAQUE_BAD_REQUEST = "codex_http_400";
+
+const OpaqueCodexBadRequest = Schema.fromJsonString(
+  Schema.Struct({
+    status: Schema.Literal(400),
+    error: Schema.Struct({
+      message: Schema.Literal("Bad Request"),
+      type: Schema.Null,
+      code: Schema.Null,
+      param: Schema.Null,
+    }),
+  }),
+);
+
+const decodeOpaqueCodexBadRequest = Schema.decodeUnknownOption(OpaqueCodexBadRequest);
+
+export function isOpaqueCodexBadRequest(message: string): boolean {
+  return decodeOpaqueCodexBadRequest(message)._tag === "Some";
+}
+
 const legacyFailures = {
   subscription_sharing_v2_user_not_eligible: {
     message:

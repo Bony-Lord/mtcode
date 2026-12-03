@@ -845,18 +845,16 @@ export const make = Effect.gen(function* () {
 
     // Website links and provider sign-in pages opened from the renderer follow
     // the external-browser preference; a private request never falls back.
-    const openExternalLink = Effect.fn("desktop.window.openExternalLink")(
-      function* (url: string) {
-        const settings = Option.getOrElse(yield* clientSettings.get, () => DEFAULT_CLIENT_SETTINGS);
-        return yield* Effect.promise(() =>
-          openExternalBrowser(
-            url,
-            { browser: settings.externalBrowser, private: settings.externalBrowserPrivate },
-            (target) => runPromise(electronShell.openExternal(target)),
-          ),
-        );
-      },
-    );
+    const openExternalLink = Effect.fn("desktop.window.openExternalLink")(function* (url: string) {
+      const settings = Option.getOrElse(yield* clientSettings.get, () => DEFAULT_CLIENT_SETTINGS);
+      return yield* Effect.promise(() =>
+        openExternalBrowser(
+          url,
+          { browser: settings.externalBrowser, private: settings.externalBrowserPrivate },
+          (target) => runPromise(electronShell.openExternal(target)),
+        ),
+      );
+    });
 
     window.webContents.setWindowOpenHandler(({ url }) => {
       if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
@@ -1097,6 +1095,9 @@ export const make = Effect.gen(function* () {
     });
 
     const revealSubscribers: RevealSubscription[] = [(fire) => window.once("ready-to-show", fire)];
+    if (environment.platform === "win32") {
+      revealSubscribers.push((fire) => window.webContents.once("dom-ready", fire));
+    }
     if (environment.platform === "linux" || environment.platform === "win32") {
       revealSubscribers.push((fire) => window.webContents.once("did-finish-load", fire));
     }
