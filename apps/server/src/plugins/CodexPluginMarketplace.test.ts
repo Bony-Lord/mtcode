@@ -18,10 +18,11 @@ import {
   parseCursorMarketplaceHtml,
   preferredArtworkUrl,
   sanitizeArtworkUrl,
+  selectCodexPluginInstance,
   type CodexPluginRuntime,
 } from "./CodexPluginMarketplace.ts";
 import type { McpOAuthRuntime } from "./McpOAuthRuntime.ts";
-import { PluginMarketplaceUnavailableError } from "@t3tools/contracts";
+import { PluginMarketplaceUnavailableError, ProviderDriverKind } from "@t3tools/contracts";
 
 const processOutput = (stdout: string) => ({
   stdout,
@@ -67,6 +68,30 @@ const chatGptSessionLogoUrl =
 const testLayer = it.layer(NodeServices.layer);
 
 testLayer("CodexPluginMarketplace", (it) => {
+  it("uses an enabled working Codex profile for plugins and skips quota-only profiles", () => {
+    const driver = ProviderDriverKind.make("codex");
+    const quota = { driver, config: { usageProfile: true, setupMode: "existing" } };
+    const managed = { driver, config: { setupMode: "managed" } };
+    const existing = { driver, config: { setupMode: "existing" } };
+    assert.strictEqual(
+      selectCodexPluginInstance([
+        ["codex", quota],
+        ["native-disabled", { ...existing, enabled: false }],
+        ["native", existing],
+        ["sharing", managed],
+      ])?.id,
+      "native",
+    );
+    assert.strictEqual(
+      selectCodexPluginInstance([
+        ["native", existing],
+        ["codex", managed],
+      ])?.id,
+      "codex",
+    );
+    assert.isUndefined(selectCodexPluginInstance([["quota", quota]]));
+  });
+
   it("keeps the signed query string on artwork URLs", () => {
     assert.strictEqual(sanitizeArtworkUrl(signedFilesLogoUrl), signedFilesLogoUrl);
     assert.strictEqual(

@@ -48,6 +48,7 @@ import {
   type PluginMarketplaceSkill,
   type PluginMarketplaceSourceType,
   type PluginMarketplaceHarnessId,
+  type ProviderInstanceConfig,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
@@ -56,6 +57,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as ProcessRunner from "../processRunner.ts";
 import { ServerConfig } from "../config.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
@@ -4024,6 +4026,18 @@ const makeCodexPluginRuntime = Effect.fn("makeCodexPluginRuntime")(function* (
   });
 });
 
+export function selectCodexPluginInstance(
+  instances: ReadonlyArray<readonly [string, ProviderInstanceConfig]>,
+) {
+  const candidates = instances.flatMap(([id, instance]) => {
+    if (instance.driver !== "codex" || !resolveProviderInstanceEnabled(instance)) return [];
+    const config = decodeCodexSettingsOption(instance.config ?? {});
+    if (Option.isNone(config) || config.value.usageProfile) return [];
+    return [{ id, instance, config: config.value }];
+  });
+  return candidates.find(({ id }) => id === "codex") ?? candidates[0];
+}
+
 const makePluginProviderCommands = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const path = yield* Path.Path;
@@ -4036,36 +4050,32 @@ const makePluginProviderCommands = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(Effect.orDie);
     const driver = harness === "claude" ? "claudeAgent" : harness;
     const instances = deriveProviderInstanceConfigMap(settings);
-    const matches = Object.entries(instances).filter(
-      ([, instance]) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
-    );
-    const selected =
-      matches.find(([id]) => id === driver) ??
-      (matches.length === 1 || harness === "codex" ? matches[0] : undefined);
-    if (!selected) return undefined;
-    const [, instance] = selected;
-    const environment = yield* mergeProviderInstanceEnvironment(
-      instance.environment ?? [],
-      hostEnvironment,
-    );
-
     if (harness === "codex") {
-      const config = decodeCodexSettingsOption(instance.config ?? {});
-      if (Option.isNone(config)) return undefined;
-      const layout = yield* resolveCodexHomeLayout(config.value).pipe(
+      const selected = selectCodexPluginInstance(Object.entries(instances));
+      if (!selected) return undefined;
+      const { instance, config } = selected;
+      const environment = yield* mergeProviderInstanceEnvironment(
+        instance.environment ?? [],
+        hostEnvironment,
+      );
+      const environmentHome = environment.CODEX_HOME?.trim();
+      const homeConfig =
+        config.setupMode !== "managed" && !config.homePath.trim() && environmentHome
+          ? { ...config, homePath: environmentHome }
+          : config;
+      const layout = yield* resolveCodexHomeLayout(homeConfig).pipe(
         Effect.provideService(Path.Path, path),
       );
       const installed =
-        config.value.setupMode === "managed" || config.value.binaryPath === "codex"
+        config.setupMode === "managed" || config.binaryPath === "codex"
           ? yield* codexInstallation.resolve().pipe(Effect.option)
           : Option.none();
+      const configuredBinary = expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory);
       return {
-        command: Option.isSome(installed)
-          ? installed.value.executablePath
-          : config.value.binaryPath,
+        command: Option.isSome(installed) ? installed.value.executablePath : configuredBinary,
         env: {
           ...environment,
-          ...(config.value.setupMode === "managed"
+          ...(config.setupMode === "managed"
             ? { CODEX_HOME: layout.sharedHomePath }
             : layout.effectiveHomePath
               ? { CODEX_HOME: layout.effectiveHomePath }
@@ -4073,6 +4083,18 @@ const makePluginProviderCommands = Effect.gen(function* () {
         },
       };
     }
+
+    const matches = Object.entries(instances).filter(
+      ([, instance]) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
+    );
+    const selected =
+      matches.find(([id]) => id === driver) ?? (matches.length === 1 ? matches[0] : undefined);
+    if (!selected) return undefined;
+    const [, instance] = selected;
+    const environment = yield* mergeProviderInstanceEnvironment(
+      instance.environment ?? [],
+      hostEnvironment,
+    );
     if (harness === "claude") {
       const config = decodeClaudeSettingsOption(instance.config ?? {});
       if (Option.isNone(config)) return undefined;

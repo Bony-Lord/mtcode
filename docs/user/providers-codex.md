@@ -61,6 +61,12 @@ Launch arguments apply to Codex sessions started after you save them. Start a ne
 thread with the same Codex provider and ask it to generate an image. The completed
 image appears in the thread.
 
+If your ChatGPT sharing connection does not offer image generation, try a
+provider using an existing Codex login. MT Code also offers **ChatGPT Images**
+and **ChatGPT Space** from a new tab in its browser panel. These open the official
+ChatGPT website in the selected browser profile, where availability follows the
+signed-in ChatGPT account and workspace.
+
 ## Use multiple accounts
 
 Add another ChatGPT account in **Settings → Providers**, then select the account

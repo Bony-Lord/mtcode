@@ -188,6 +188,7 @@ import { useBrowserPointerStore } from "~/browser/browserPointerStore";
 import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
 import { usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { dispatchPreviewAction } from "./previewActionBus";
+import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewView } from "./PreviewView";
 import { ToastProvider } from "~/components/ui/toast";
 
@@ -251,6 +252,27 @@ function setup() {
 }
 
 describe("PreviewView", () => {
+  it("opens ChatGPT Images and Space through the MT browser tab", async () => {
+    setup();
+    const onOpenUrl = vi.fn();
+    await using _screen = await render(
+      <PreviewEmptyState
+        threadRef={TEST_THREAD_REF}
+        environmentId={TEST_THREAD_REF.environmentId}
+        recentEntries={[]}
+        onRemoveRecent={() => undefined}
+        onOpenUrl={onOpenUrl}
+      />,
+    );
+
+    await page.getByRole("button", { name: /ChatGPT Images/ }).click();
+    await page.getByRole("button", { name: /ChatGPT Space/ }).click();
+    expect(onOpenUrl.mock.calls).toEqual([
+      ["https://chatgpt.com/images"],
+      ["https://chatgpt.com/space"],
+    ]);
+  });
+
   it.each(["mailto:alice@example.com", "http://"])(
     "reports rejected address %s without navigating or recording it",
     async (address) => {

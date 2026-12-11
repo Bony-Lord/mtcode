@@ -1,10 +1,12 @@
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { parseUrl } from "@t3tools/shared/url";
-import { Globe, History, RadioTower } from "lucide-react";
+import { Globe, History, ImageIcon, LayoutGridIcon, RadioTower } from "lucide-react";
 
+import { APP_BASE_NAME } from "~/branding";
 import type { BrowserHistoryEntry } from "~/browserHistoryStore";
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
-import { DiscoveryList } from "../ui/discovery-list";
+import { useUiLocale } from "~/i18n/uiText";
+import { DiscoveryList, DiscoveryListRow } from "../ui/discovery-list";
 
 import { PreviewLocalServerCard } from "./PreviewLocalServerCard";
 import { PreviewRecentUrlCard } from "./PreviewRecentUrlCard";
@@ -33,6 +35,33 @@ export function PreviewEmptyState({
   });
   const recents = recentEntries.filter((entry) => parseUrl(entry.url) !== null).slice(0, 8);
 
+  const russian = useUiLocale().startsWith("ru");
+  const chatGptShortcuts =
+    APP_BASE_NAME === "MT Code" ? (
+      <DiscoveryList>
+        <DiscoveryListRow
+          icon={<ImageIcon className="size-4 shrink-0 text-muted-foreground" />}
+          title="ChatGPT Images"
+          description={
+            russian
+              ? "Создавайте и редактируйте изображения в ChatGPT"
+              : "Create and edit images in ChatGPT"
+          }
+          onClick={() => onOpenUrl("https://chatgpt.com/images")}
+        />
+        <DiscoveryListRow
+          icon={<LayoutGridIcon className="size-4 shrink-0 text-muted-foreground" />}
+          title="ChatGPT Space"
+          description={
+            russian
+              ? "Открывайте страницы и файлы в ChatGPT Space"
+              : "Open pages and files in ChatGPT Space"
+          }
+          onClick={() => onOpenUrl("https://chatgpt.com/space")}
+        />
+      </DiscoveryList>
+    ) : null;
+
   if (servers.length === 0 && recents.length === 0) {
     return (
       <Empty>
@@ -44,6 +73,7 @@ export function PreviewEmptyState({
           Type a URL above, or run a dev script. Local servers this thread starts will show up here
           automatically.
         </EmptyDescription>
+        {chatGptShortcuts}
       </Empty>
     );
   }
@@ -51,6 +81,7 @@ export function PreviewEmptyState({
   return (
     <div className="scrollbar-gutter-both flex h-full min-h-0 overflow-y-auto px-5 py-8">
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+        {chatGptShortcuts}
         {recents.length > 0 ? (
           <div className="flex flex-col gap-3">
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
