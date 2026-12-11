@@ -1894,7 +1894,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           args: [
             ...codexAppServerArgs(
               resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-              input.settings.nativeImageGeneration,
+              input.settings.usageProfile ? undefined : input.settings.nativeImageGeneration,
             ),
             "-c",
             "features.default_mode_request_user_input=true",
@@ -2102,7 +2102,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
         const sessionSettings = adapterOptions.resolveExecutable
           ? { ...adapterOptions.settings, binaryPath: yield* adapterOptions.resolveExecutable }
-          : (resolvedRuntime?.config ?? adapterOptions.settings);
+          : resolvedRuntime === undefined
+            ? adapterOptions.settings
+            : {
+                ...resolvedRuntime.config,
+                nativeImageGeneration: adapterOptions.settings.nativeImageGeneration,
+              };
         const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
         const modelProvider = resolvedRuntime?.modelProvider;
         const modelProviderParams = modelProvider === undefined ? {} : { modelProvider };

@@ -98,6 +98,7 @@ const layerBackgroundPolicyAlwaysRun = Layer.mock(BackgroundPolicy.BackgroundPol
 });
 
 const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
+  nativeImageGeneration: true,
   enabled: false,
   binaryPath: "codex",
   homePath: "",
@@ -192,6 +193,13 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     Layer.provideMerge(
       Layer.mock(CodexInstallation.CodexInstallation)({
         managedDirectory: "unused-managed-installation",
+        acquire: () =>
+          Effect.fail(
+            new CodexInstallation.CodexInstallationError({
+              operation: "acquire",
+              detail: "No shared installation in this fixture.",
+            }),
+          ),
       }),
     ),
     Layer.provideMerge(Layer.mock(ServerSecretStore.ServerSecretStore)({})),

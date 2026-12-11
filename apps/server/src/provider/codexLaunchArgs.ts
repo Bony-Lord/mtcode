@@ -15,7 +15,14 @@ export const codexAppServerArgs = (launchArgs?: string, nativeImageGeneration?: 
   "app-server",
   "-c",
   "thread_unload_delay_secs=0",
-  ...(nativeImageGeneration ? ["--enable", "image_generation"] : []),
+  ...(nativeImageGeneration === undefined
+    ? []
+    : [
+        "-c",
+        nativeImageGeneration
+          ? "features.image_generation=true"
+          : "features.image_generation=false",
+      ]),
   ...codexLaunchArgv(launchArgs),
 ];
 

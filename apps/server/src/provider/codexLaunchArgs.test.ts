@@ -14,10 +14,17 @@ describe("codexAppServerArgs", () => {
       "app-server",
       "-c",
       "thread_unload_delay_secs=0",
-      "--enable",
-      "image_generation",
+      "-c",
+      "features.image_generation=true",
       "--disable",
       "image_generation",
+    ]);
+  });
+
+  it("can explicitly disable image generation", () => {
+    NodeAssert.deepStrictEqual(codexAppServerArgs(undefined, false).slice(3), [
+      "-c",
+      "features.image_generation=false",
     ]);
   });
 

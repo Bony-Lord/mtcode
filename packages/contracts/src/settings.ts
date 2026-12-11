@@ -866,7 +866,8 @@ export const CodexSettings = makeProviderSettingsSchema(
     usageProfile: Schema.optionalKey(Schema.Boolean).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
-    nativeImageGeneration: Schema.optionalKey(Schema.Boolean).pipe(
+    nativeImageGeneration: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(true)),
       Schema.annotateKey({
         title: "Native image generation",
         description: "Use Codex ImageGen in chat when the connected account supports it.",

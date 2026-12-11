@@ -21,9 +21,13 @@ describe("ProviderSettingsForm helpers", () => {
     const field = deriveProviderSettingsFields(codex!).find(
       (candidate) => candidate.key === "nativeImageGeneration",
     );
-    expect(field).toMatchObject({ label: "Native image generation", control: "switch" });
-    expect(nextProviderConfigWithFieldValue({}, field!, true)).toEqual({
-      nativeImageGeneration: true,
+    expect(field).toMatchObject({
+      label: "Native image generation",
+      control: "switch",
+      defaultBooleanValue: true,
+    });
+    expect(nextProviderConfigWithFieldValue({}, field!, false)).toEqual({
+      nativeImageGeneration: false,
     });
   });
 

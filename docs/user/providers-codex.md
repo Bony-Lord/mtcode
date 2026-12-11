@@ -45,11 +45,10 @@ for configuration and other providers.
 Codex can generate images directly in a T3 Code thread when your Codex version,
 model, and account support native image generation.
 
-Enable **Native image generation** under **Settings → Providers → Codex → Runtime**
-for a provider using an existing Codex login. This enables the built-in ImageGen
-feature for that instance. Image generation runs in the Codex thread, counts
-toward its usage limits, and requires a supported account. Codex selects the
-underlying image model.
+Native image generation is on by default for Codex chats. For a provider using
+an existing Codex login, you can change **Native image generation** under
+**Settings → Providers → Codex → Runtime**. Generation runs in the Codex thread
+and counts toward its usage limits. Codex selects the underlying image model.
 
 The setting applies to Codex sessions started after you save it. Start a new
 thread with the same Codex provider and ask it to generate an image. The completed
