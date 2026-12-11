@@ -1894,6 +1894,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           args: [
             ...codexAppServerArgs(
               resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
+              input.settings.nativeImageGeneration,
             ),
             "-c",
             "features.default_mode_request_user_input=true",

@@ -45,19 +45,13 @@ for configuration and other providers.
 Codex can generate images directly in a T3 Code thread when your Codex version,
 model, and account support native image generation.
 
-If Codex reports that its image tool is unavailable, image generation may be
-disabled in its configuration. In **Settings → Providers**, edit your existing
-Codex provider and add this to **Launch arguments**, keeping any other arguments:
+Enable **Native image generation** under **Settings → Providers → Codex → Runtime**
+for a provider using an existing Codex login. This enables the built-in ImageGen
+feature for that instance. Image generation runs in the Codex thread, counts
+toward its usage limits, and requires a supported account. Codex selects the
+underlying image model.
 
-```text
--c features.image_generation=true
-```
-
-This enables the feature for that T3 Code provider without changing your shared
-Codex configuration. You do not need another provider instance or a separate image
-API key. The flag does not add image support to an unsupported model or account.
-
-Launch arguments apply to Codex sessions started after you save them. Start a new
+The setting applies to Codex sessions started after you save it. Start a new
 thread with the same Codex provider and ask it to generate an image. The completed
 image appears in the thread.
 
@@ -66,6 +60,13 @@ provider using an existing Codex login. MT Code also offers **ChatGPT Images**
 and **ChatGPT Space** from a new tab in its browser panel. These open the official
 ChatGPT website in the selected browser profile, where availability follows the
 signed-in ChatGPT account and workspace.
+
+## Connect fal
+
+Open the installed plugin that provides fal in **Plugins**. Under **MCP
+connections**, select **Connect** for **fal** and finish OAuth in the browser.
+Generate with fal only when you want to use that service and its credits. The
+built-in Codex ImageGen tool uses your Codex allowance.
 
 ## Use multiple accounts
 

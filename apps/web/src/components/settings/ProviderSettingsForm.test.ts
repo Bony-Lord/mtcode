@@ -16,6 +16,17 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
+  it("writes the Codex native image generation preference as a boolean", () => {
+    const codex = providerClients.get(ProviderDriverKind.make("codex"));
+    const field = deriveProviderSettingsFields(codex!).find(
+      (candidate) => candidate.key === "nativeImageGeneration",
+    );
+    expect(field).toMatchObject({ label: "Native image generation", control: "switch" });
+    expect(nextProviderConfigWithFieldValue({}, field!, true)).toEqual({
+      nativeImageGeneration: true,
+    });
+  });
+
   it("keeps every masked field as a stored secret and offers a reference only where typed so", () => {
     const settingsSchema = makeProviderSettingsSchema({
       token: TrimmedString.pipe(

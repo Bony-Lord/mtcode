@@ -9,6 +9,18 @@ import {
 } from "./codexLaunchArgs.ts";
 
 describe("codexAppServerArgs", () => {
+  it("enables built-in image generation before explicit launch overrides", () => {
+    NodeAssert.deepStrictEqual(codexAppServerArgs("--disable image_generation", true), [
+      "app-server",
+      "-c",
+      "thread_unload_delay_secs=0",
+      "--enable",
+      "image_generation",
+      "--disable",
+      "image_generation",
+    ]);
+  });
+
   it.each([
     {
       name: "preserves escaped TOML quotes in config values",

@@ -37,6 +37,11 @@ export interface McpOAuthServerStatus {
   readonly canDisconnect: boolean;
 }
 
+export interface CodexMcpEndpoint {
+  readonly name: string;
+  readonly url: string;
+}
+
 interface McpOAuthStart {
   readonly authorizationUrl: string;
   readonly callbackRequired: boolean;
@@ -153,10 +158,12 @@ export class McpOAuthRuntime extends Context.Service<
   {
     readonly status: (
       harness: McpOAuthHarness,
+      endpoint?: CodexMcpEndpoint,
     ) => Effect.Effect<ReadonlyArray<McpOAuthServerStatus>, McpOAuthRuntimeError>;
     readonly start: (
       harness: McpOAuthHarness,
       name: string,
+      endpoint?: CodexMcpEndpoint,
     ) => Effect.Effect<McpOAuthStart, McpOAuthRuntimeError>;
     readonly complete: (
       harness: McpOAuthHarness,
@@ -166,6 +173,7 @@ export class McpOAuthRuntime extends Context.Service<
     readonly disconnect: (
       harness: McpOAuthHarness,
       name: string,
+      endpoint?: CodexMcpEndpoint,
     ) => Effect.Effect<void, McpOAuthRuntimeError>;
   }
 >()("t3/plugins/McpOAuthRuntime") {}
@@ -246,8 +254,12 @@ export function isCodexMcpServerMissingError(error: unknown): boolean {
 export function codexMcpLoginArgs(name: string, url?: string | null): ReadonlyArray<string> {
   const trimmedUrl = url?.trim();
   return trimmedUrl
-    ? ["-c", `mcp_servers.${name}.url=${JSON.stringify(trimmedUrl)}`, "mcp", "login", name]
+    ? [...codexMcpEndpointArgs({ name, url: trimmedUrl }), "mcp", "login", name]
     : ["mcp", "login", name];
+}
+
+function codexMcpEndpointArgs(endpoint: CodexMcpEndpoint | undefined): ReadonlyArray<string> {
+  return endpoint ? ["-c", `mcp_servers.${endpoint.name}.url=${JSON.stringify(endpoint.url)}`] : [];
 }
 
 export function findClaudeMcpAuthorizationUrl(value: string): string | null {
@@ -425,6 +437,7 @@ function isLoopbackHttpUrl(value: string): boolean {
 interface ActiveSession {
   readonly harness: McpOAuthHarness;
   readonly name: string;
+  readonly codexEndpoint?: CodexMcpEndpoint;
   readonly started: Deferred.Deferred<McpOAuthStart, McpOAuthRuntimeError>;
   readonly cancelled: Deferred.Deferred<void>;
   readonly submitCallback: Ref.Ref<
@@ -488,10 +501,11 @@ export const make = Effect.fn("make")(function* (options: McpOAuthRuntimeOptions
           });
         }
         const environment = configured.env;
-        const spawnCommand = yield* resolveSpawnCommand(configured.command, ["app-server"], {
-          env: environment,
-          extendEnv: true,
-        });
+        const spawnCommand = yield* resolveSpawnCommand(
+          configured.command,
+          ["app-server", ...codexMcpEndpointArgs(session.codexEndpoint)],
+          { env: environment, extendEnv: true },
+        );
         const child = yield* spawner.spawn(
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd,
@@ -613,7 +627,7 @@ export const make = Effect.fn("make")(function* (options: McpOAuthRuntimeOptions
         const environment = configured.env;
         const spawnCommand = yield* resolveSpawnCommand(
           configured.command,
-          [...codexMcpLoginArgs(session.name, listedUrl)],
+          [...codexMcpLoginArgs(session.name, session.codexEndpoint?.url ?? listedUrl)],
           {
             env: environment,
             extendEnv: true,
@@ -719,10 +733,7 @@ export const make = Effect.fn("make")(function* (options: McpOAuthRuntimeOptions
                 serverName: session.name,
               });
             }
-            yield* Stream.run(
-              Stream.encodeText(Stream.make(`${callbackUrl}\n`)),
-              child.stdin,
-            ).pipe(
+            yield* Stream.run(Stream.encodeText(Stream.make(`${callbackUrl}\n`)), child.stdin).pipe(
               Effect.mapError(
                 (cause) =>
                   new McpOAuthCallbackRejectedError({
@@ -741,9 +752,7 @@ export const make = Effect.fn("make")(function* (options: McpOAuthRuntimeOptions
           let buffered = "";
           return Stream.runForEach(stream, (chunk) =>
             Effect.gen(function* () {
-              buffered = `${buffered}${decoder.decode(chunk, { stream: true })}`.slice(
-                -64 * 1024,
-              );
+              buffered = `${buffered}${decoder.decode(chunk, { stream: true })}`.slice(-64 * 1024);
               const url = findClaudeMcpAuthorizationUrl(buffered);
               if (!url || (yield* Ref.get(authorizationUrl)) !== null) return;
               yield* Ref.set(authorizationUrl, url);
@@ -802,180 +811,183 @@ export const make = Effect.fn("make")(function* (options: McpOAuthRuntimeOptions
       Effect.ignoreCause({ log: true }),
     );
 
-  const status: McpOAuthRuntime["Service"]["status"] = Effect.fn("status")(function* (harness) {
-    const configured = yield* commandFor(harness, harness === "cursor" ? "cursor-agent" : harness);
-    if (!configured) {
-      return yield* new McpOAuthProviderUnavailableError({
-        operation: "status",
+  const status: McpOAuthRuntime["Service"]["status"] = Effect.fn("status")(
+    function* (harness, endpoint) {
+      const configured = yield* commandFor(
         harness,
-      });
-    }
-    const invocation =
-      harness === "codex"
-        ? {
-            command: configured.command,
-            args: ["mcp", "list", "--json"],
-          }
-        : harness === "claude"
-          ? { command: configured.command, args: ["mcp", "list"] }
-          : {
+        harness === "cursor" ? "cursor-agent" : harness,
+      );
+      if (!configured) {
+        return yield* new McpOAuthProviderUnavailableError({
+          operation: "status",
+          harness,
+        });
+      }
+      const invocation =
+        harness === "codex"
+          ? {
               command: configured.command,
-              args: ["mcp", "list"],
-            };
-    const environment = configured.env;
-    const result = yield* processRunner
-      .run({
-        ...invocation,
-        cwd,
-        ...(environment ? { env: environment } : {}),
-        timeout: "30 seconds",
-        maxOutputBytes: 2 * 1024 * 1024,
-        outputMode: "truncate",
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new McpOAuthCommandFailedError({
-              operation: "status",
-              harness,
-              cause,
-            }),
+              args: [...codexMcpEndpointArgs(endpoint), "mcp", "list", "--json"],
+            }
+          : harness === "claude"
+            ? { command: configured.command, args: ["mcp", "list"] }
+            : {
+                command: configured.command,
+                args: ["mcp", "list"],
+              };
+      const environment = configured.env;
+      const result = yield* processRunner
+        .run({
+          ...invocation,
+          cwd,
+          ...(environment ? { env: environment } : {}),
+          timeout: "30 seconds",
+          maxOutputBytes: 2 * 1024 * 1024,
+          outputMode: "truncate",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new McpOAuthCommandFailedError({
+                operation: "status",
+                harness,
+                cause,
+              }),
+          ),
+        );
+      if (result.code !== 0) {
+        return yield* new McpOAuthCommandFailedError({
+          operation: "status",
+          harness,
+          ...(result.code === null ? {} : { exitCode: result.code }),
+        });
+      }
+      const parsed =
+        harness === "codex"
+          ? parseCodexMcpStatusOutput(result.stdout)
+          : harness === "claude"
+            ? parseClaudeMcpStatusOutput(`${result.stdout}\n${result.stderr}`)
+            : parseCursorMcpStatusOutput(`${result.stdout}\n${result.stderr}`);
+      const [active, recordedFailures] = yield* Effect.all([
+        Ref.get(activeSessions),
+        Ref.get(failures),
+      ]);
+      return yield* Effect.forEach(parsed, (server) =>
+        Effect.gen(function* () {
+          const key = sessionKey(harness, server.name);
+          const session = active.get(key);
+          const failure = recordedFailures.get(key);
+          if (session) {
+            const started = yield* Deferred.poll(session.started);
+            const startResult = Option.isSome(started)
+              ? yield* started.value.pipe(Effect.option)
+              : Option.none<McpOAuthStart>();
+            return {
+              ...server,
+              status: "connecting",
+              detail:
+                harness === "claude"
+                  ? "Finish signing in, then paste the browser callback URL here"
+                  : "Waiting for browser authentication to finish",
+              authorizationUrl: Option.isSome(startResult)
+                ? startResult.value.authorizationUrl
+                : null,
+              canConnect: false,
+              canDisconnect: true,
+            } satisfies McpOAuthServerStatus;
+          }
+          if (failure && server.status !== "connected") {
+            return {
+              ...server,
+              status: "failed",
+              detail: failure,
+              canConnect: true,
+              canDisconnect: false,
+            } satisfies McpOAuthServerStatus;
+          }
+          return server;
+        }),
+      );
+    },
+  );
+
+  const start: McpOAuthRuntime["Service"]["start"] = Effect.fn("start")(
+    function* (harness, name, endpoint) {
+      if (harness === "cursor") {
+        return yield* new McpOAuthUnsupportedHarnessError({
+          operation: "start",
+          harness,
+          serverName: name,
+        });
+      }
+      const selected = yield* sessionLock.withPermits(1)(
+        Effect.gen(function* () {
+          const key = sessionKey(harness, name);
+          const existing = (yield* Ref.get(activeSessions)).get(key);
+          if (existing) return { session: existing, ownsSession: false } as const;
+          const session: ActiveSession = {
+            harness,
+            name,
+            ...(harness === "codex" && endpoint ? { codexEndpoint: endpoint } : {}),
+            started: yield* Deferred.make<McpOAuthStart, McpOAuthRuntimeError>(),
+            cancelled: yield* Deferred.make<void>(),
+            submitCallback: yield* Ref.make<
+              ((callbackUrl: string) => Effect.Effect<void, McpOAuthRuntimeError>) | null
+            >(null),
+          };
+          yield* Ref.update(activeSessions, (current) => new Map(current).set(key, session));
+          yield* clearFailure(key);
+          yield* (
+            harness === "codex" ? runCodexSession(key, session) : runClaudeSession(key, session)
+          ).pipe(Effect.forkIn(runtimeScope));
+          return { session, ownsSession: true } as const;
+        }),
+      );
+      const started = yield* Deferred.await(selected.session.started).pipe(
+        Effect.timeoutOption("20 seconds"),
+        Effect.onInterrupt(() =>
+          selected.ownsSession
+            ? Deferred.succeed(selected.session.cancelled, undefined)
+            : Effect.void,
         ),
       );
-    if (result.code !== 0) {
-      return yield* new McpOAuthCommandFailedError({
-        operation: "status",
-        harness,
-        ...(result.code === null ? {} : { exitCode: result.code }),
-      });
-    }
-    const parsed =
-      harness === "codex"
-        ? parseCodexMcpStatusOutput(result.stdout)
-        : harness === "claude"
-          ? parseClaudeMcpStatusOutput(`${result.stdout}\n${result.stderr}`)
-          : parseCursorMcpStatusOutput(`${result.stdout}\n${result.stderr}`);
-    const [active, recordedFailures] = yield* Effect.all([
-      Ref.get(activeSessions),
-      Ref.get(failures),
-    ]);
-    return yield* Effect.forEach(parsed, (server) =>
-      Effect.gen(function* () {
-        const key = sessionKey(harness, server.name);
-        const session = active.get(key);
-        const failure = recordedFailures.get(key);
-        if (session) {
-          const started = yield* Deferred.poll(session.started);
-          const startResult = Option.isSome(started)
-            ? yield* started.value.pipe(Effect.option)
-            : Option.none<McpOAuthStart>();
-          return {
-            ...server,
-            status: "connecting",
-            detail:
-              harness === "claude"
-                ? "Finish signing in, then paste the browser callback URL here"
-                : "Waiting for browser authentication to finish",
-            authorizationUrl: Option.isSome(startResult)
-              ? startResult.value.authorizationUrl
-              : null,
-            canConnect: false,
-            canDisconnect: true,
-          } satisfies McpOAuthServerStatus;
+      if (Option.isNone(started)) {
+        if (selected.ownsSession) {
+          yield* Deferred.succeed(selected.session.cancelled, undefined);
         }
-        if (failure && server.status !== "connected") {
-          return {
-            ...server,
-            status: "failed",
-            detail: failure,
-            canConnect: true,
-            canDisconnect: false,
-          } satisfies McpOAuthServerStatus;
-        }
-        return server;
-      }),
-    );
-  });
-
-  const start: McpOAuthRuntime["Service"]["start"] = Effect.fn("start")(function* (
-    harness,
-    name,
-  ) {
-    if (harness === "cursor") {
-      return yield* new McpOAuthUnsupportedHarnessError({
-        operation: "start",
-        harness,
-        serverName: name,
-      });
-    }
-    const selected = yield* sessionLock.withPermits(1)(
-      Effect.gen(function* () {
-        const key = sessionKey(harness, name);
-        const existing = (yield* Ref.get(activeSessions)).get(key);
-        if (existing) return { session: existing, ownsSession: false } as const;
-        const session: ActiveSession = {
+        return yield* new McpOAuthAuthorizationTimeoutError({
+          operation: "start",
           harness,
-          name,
-          started: yield* Deferred.make<McpOAuthStart, McpOAuthRuntimeError>(),
-          cancelled: yield* Deferred.make<void>(),
-          submitCallback: yield* Ref.make<
-            ((callbackUrl: string) => Effect.Effect<void, McpOAuthRuntimeError>) | null
-          >(null),
-        };
-        yield* Ref.update(activeSessions, (current) => new Map(current).set(key, session));
-        yield* clearFailure(key);
-        yield* (
-          harness === "codex" ? runCodexSession(key, session) : runClaudeSession(key, session)
-        ).pipe(Effect.forkIn(runtimeScope));
-        return { session, ownsSession: true } as const;
-      }),
-    );
-    const started = yield* Deferred.await(selected.session.started).pipe(
-      Effect.timeoutOption("20 seconds"),
-      Effect.onInterrupt(() =>
-        selected.ownsSession
-          ? Deferred.succeed(selected.session.cancelled, undefined)
-          : Effect.void,
-      ),
-    );
-    if (Option.isNone(started)) {
-      if (selected.ownsSession) {
-        yield* Deferred.succeed(selected.session.cancelled, undefined);
+          serverName: name,
+        });
       }
-      return yield* new McpOAuthAuthorizationTimeoutError({
-        operation: "start",
-        harness,
-        serverName: name,
-      });
-    }
-    return started.value;
-  });
+      return started.value;
+    },
+  );
 
-  const complete: McpOAuthRuntime["Service"]["complete"] = Effect.fn("complete")(function* (
-    harness,
-    name,
-    callbackUrl,
-  ) {
-    if (harness === "cursor") {
-      return yield* new McpOAuthUnsupportedHarnessError({
-        operation: "complete",
-        harness,
-        serverName: name,
-      });
-    }
-    const session = (yield* Ref.get(activeSessions)).get(sessionKey(harness, name));
-    const submit = session ? yield* Ref.get(session.submitCallback) : null;
-    if (!submit) {
-      return yield* new McpOAuthNoPendingSessionError({
-        operation: "complete",
-        harness,
-        serverName: name,
-      });
-    }
-    yield* submit(callbackUrl);
-  });
+  const complete: McpOAuthRuntime["Service"]["complete"] = Effect.fn("complete")(
+    function* (harness, name, callbackUrl) {
+      if (harness === "cursor") {
+        return yield* new McpOAuthUnsupportedHarnessError({
+          operation: "complete",
+          harness,
+          serverName: name,
+        });
+      }
+      const session = (yield* Ref.get(activeSessions)).get(sessionKey(harness, name));
+      const submit = session ? yield* Ref.get(session.submitCallback) : null;
+      if (!submit) {
+        return yield* new McpOAuthNoPendingSessionError({
+          operation: "complete",
+          harness,
+          serverName: name,
+        });
+      }
+      yield* submit(callbackUrl);
+    },
+  );
 
-  const disconnect: McpOAuthRuntime["Service"]["disconnect"] = (harness, name) =>
+  const disconnect: McpOAuthRuntime["Service"]["disconnect"] = (harness, name, endpoint) =>
     sessionLock.withPermits(1)(
       Effect.gen(function* () {
         if (harness === "cursor") {
@@ -1002,7 +1014,12 @@ export const make = Effect.fn("make")(function* (options: McpOAuthRuntimeOptions
         const result = yield* processRunner
           .run({
             command: configured.command,
-            args: ["mcp", "logout", name],
+            args: [
+              ...codexMcpEndpointArgs(harness === "codex" ? endpoint : undefined),
+              "mcp",
+              "logout",
+              name,
+            ],
             cwd,
             env: configured.env,
             timeout: "30 seconds",

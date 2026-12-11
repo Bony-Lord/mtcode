@@ -299,90 +299,115 @@ testLayer("CodexPluginMarketplace", (it) => {
     }),
   );
 
-  it.effect("maps remote MCP OAuth through the installed harness", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-oauth-" });
-      yield* fs.makeDirectory(path.join(root, ".codex-plugin"), { recursive: true });
-      yield* fs.writeFileString(
-        path.join(root, ".codex-plugin", "plugin.json"),
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
-        JSON.stringify({ name: "figma", mcpServers: "./.mcp.json" }),
-      );
-      yield* fs.writeFileString(
-        path.join(root, ".mcp.json"),
-        // @effect-diagnostics-next-line preferSchemaOverJson:off
-        JSON.stringify({
-          mcpServers: {
-            figma: { type: "http", url: "https://mcp.figma.com/mcp" },
-          },
-        }),
-      );
-      const record = {
-        pluginId: "figma@openai-curated",
-        name: "figma",
-        marketplaceName: "openai-curated",
-        version: "2.0.17",
-        installed: true,
-        enabled: true,
-        source: { source: "local", path: root },
-        installPolicy: "AVAILABLE",
-        authPolicy: "ON_INSTALL",
-      };
-      const starts: Array<string> = [];
-      const oauthRuntime = {
-        status: () =>
-          Effect.succeed([
-            {
-              name: "figma",
-              url: "https://mcp.figma.com/mcp",
-              status: "not_connected",
-              detail: "Sign in with Codex to use this MCP server",
-              authorizationUrl: null,
-              canConnect: true,
-              canDisconnect: false,
+  it.effect.each(["listed", "missing fal", "missing legacy fal", "conflicting fal"] as const)(
+    "maps remote MCP OAuth through the installed harness (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const isFal = scenario !== "listed";
+        const serverName = isFal ? "fal" : "figma";
+        const pluginName = isFal ? "universal-modder" : serverName;
+        const endpoint =
+          scenario === "missing legacy fal"
+            ? "https://mcp.fal.ai/mcp"
+            : isFal
+              ? "https://mcp.fal.ai/mcp-relay"
+              : "https://mcp.figma.com/mcp";
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-oauth-" });
+        yield* fs.makeDirectory(path.join(root, ".codex-plugin"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(root, ".codex-plugin", "plugin.json"),
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          JSON.stringify({ name: pluginName, mcpServers: "./.mcp.json" }),
+        );
+        yield* fs.writeFileString(
+          path.join(root, ".mcp.json"),
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          JSON.stringify({
+            mcpServers: {
+              [serverName]: { type: "http", url: endpoint },
             },
-          ]),
-        start: (_harness, name) =>
-          Effect.sync(() => {
-            starts.push(name);
-            return {
-              authorizationUrl: "https://accounts.figma.com/oauth",
-              callbackRequired: false,
-            };
           }),
-        complete: () => Effect.void,
-        disconnect: () => Effect.void,
-      } satisfies McpOAuthRuntime["Service"];
-      const runner = ProcessRunner.ProcessRunner.of({
-        run: (input) =>
-          Effect.succeed(
-            input.command === "codex"
-              ? processOutput(JSON.stringify({ installed: [record], available: [] }))
-              : unavailableProcessOutput,
-          ),
-      });
-      const marketplace = yield* makeWithOptions({
-        mcpOAuthRuntime: oauthRuntime,
-        readCursorMarketplaceHtml: () =>
-          new PluginMarketplaceUnavailableError({
-            reason: "marketplaces_unavailable",
-            cause: new Error("Marketplace unavailable in test."),
-          }),
-      }).pipe(
-        Effect.provideService(ProcessRunner.ProcessRunner, runner),
-        Effect.provideService(HttpClient.HttpClient, unusedHttpClient),
-      );
-      const pluginId = `codex:${record.pluginId}`;
+        );
+        const record = {
+          pluginId: pluginName + "@openai-curated",
+          name: pluginName,
+          marketplaceName: "openai-curated",
+          version: "2.0.17",
+          installed: true,
+          enabled: true,
+          source: { source: "local", path: root },
+          installPolicy: "AVAILABLE",
+          authPolicy: "ON_INSTALL",
+        };
+        const starts: Array<readonly [string, { name: string; url: string } | undefined]> = [];
+        const oauthStatus = {
+          name: serverName,
+          url: endpoint,
+          status: "not_connected",
+          detail: "Sign in with Codex to use this MCP server",
+          authorizationUrl: null,
+          canConnect: true,
+          canDisconnect: false,
+        } as const;
+        const oauthRuntime = {
+          status: (_harness, override) =>
+            Effect.succeed(
+              scenario === "conflicting fal"
+                ? [{ ...oauthStatus, url: "https://another-service.invalid/mcp" }]
+                : scenario === "listed" || override
+                  ? [oauthStatus]
+                  : [],
+            ),
+          start: (_harness, name, override) =>
+            Effect.sync(() => {
+              starts.push([name, override]);
+              return {
+                authorizationUrl: "https://example.test/oauth",
+                callbackRequired: false,
+              };
+            }),
+          complete: () => Effect.void,
+          disconnect: () => Effect.void,
+        } satisfies McpOAuthRuntime["Service"];
+        const runner = ProcessRunner.ProcessRunner.of({
+          run: (input) =>
+            Effect.succeed(
+              input.command === "codex"
+                ? processOutput(JSON.stringify({ installed: [record], available: [] }))
+                : unavailableProcessOutput,
+            ),
+        });
+        const marketplace = yield* makeWithOptions({
+          mcpOAuthRuntime: oauthRuntime,
+          readCursorMarketplaceHtml: () =>
+            new PluginMarketplaceUnavailableError({
+              reason: "marketplaces_unavailable",
+              cause: new Error("Marketplace unavailable in test."),
+            }),
+        }).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+          Effect.provideService(HttpClient.HttpClient, unusedHttpClient),
+        );
+        const pluginId = `codex:${record.pluginId}`;
 
-      const state = yield* marketplace.mcpAuth(pluginId);
-      assert.strictEqual(state.connections[0]?.status, "not_connected");
-      assert.strictEqual(state.connections[0]?.canConnect, true);
-      const started = yield* marketplace.startMcpAuth(pluginId, "codex", "figma");
-      assert.strictEqual(started.authorizationUrl, "https://accounts.figma.com/oauth");
-      assert.deepStrictEqual(starts, ["figma"]);
-    }),
+        const state = yield* marketplace.mcpAuth(pluginId);
+        if (scenario === "conflicting fal") {
+          assert.strictEqual(state.connections[0]?.status, "unavailable");
+          assert.strictEqual(state.connections[0]?.canConnect, false);
+          yield* marketplace.startMcpAuth(pluginId, "codex", serverName).pipe(Effect.flip);
+          assert.deepStrictEqual(starts, []);
+          return;
+        }
+        assert.strictEqual(state.connections[0]?.status, "not_connected");
+        assert.strictEqual(state.connections[0]?.canConnect, true);
+        const started = yield* marketplace.startMcpAuth(pluginId, "codex", serverName);
+        assert.strictEqual(started.authorizationUrl, "https://example.test/oauth");
+        assert.deepStrictEqual(starts, [
+          [serverName, isFal ? { name: serverName, url: endpoint } : undefined],
+        ]);
+      }),
   );
 
   it.effect("groups same-name packages and keeps each harness installable", () =>

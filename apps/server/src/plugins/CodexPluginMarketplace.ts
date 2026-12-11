@@ -3279,103 +3279,141 @@ export const makeWithOptions = Effect.fn("makeWithOptions")(function* (
     return new Map(results);
   });
 
+  const resolveMcpConnection = Effect.fnUntraced(function* (
+    harness: McpOAuthRuntime.McpOAuthHarness,
+    packageName: string,
+    server: PluginMarketplaceMcpServer,
+    statuses: ReadonlyArray<McpOAuthRuntime.McpOAuthServerStatus>,
+  ) {
+    const native = resolveNativeMcpStatus(harness, packageName, server, statuses);
+    const url = normalizedMcpEndpoint(server.url);
+    if (
+      harness !== "codex" ||
+      server.id !== "fal" ||
+      (url !== "https://mcp.fal.ai/mcp-relay" && url !== "https://mcp.fal.ai/mcp")
+    ) {
+      return { native, endpoint: undefined };
+    }
+    const endpoint = { name: "fal", url };
+    const matchesFalEndpoint = (status: McpOAuthRuntime.McpOAuthServerStatus) =>
+      normalizedMcpEndpoint(status.url) === endpoint.url;
+    const listed = statuses.find(matchesFalEndpoint);
+    if (listed || statuses.some((status) => status.name.toLowerCase() === endpoint.name)) {
+      return { native: listed ?? null, endpoint: undefined };
+    }
+    // Some Codex installs omit plugin-bundled servers from the CLI inventory.
+    // Ask Codex to read the official fal endpoint for this command only.
+    const fallback = yield* options
+      .mcpOAuthRuntime!.status(harness, endpoint)
+      .pipe(Effect.orElseSucceed(() => []));
+    return {
+      native:
+        fallback.find((status) => status.name === endpoint.name && matchesFalEndpoint(status)) ??
+        null,
+      endpoint,
+    };
+  });
+
   const mcpAuth = Effect.fn("CodexPluginMarketplace.mcpAuth")(function* (pluginId: string) {
     const candidates = yield* loadMcpAuthCandidates(pluginId);
     const statusesByHarness = yield* runtimeStatuses(candidates);
-    const connections = candidates.map((candidate): PluginMarketplaceMcpAuthConnection => {
-      const harness = candidate.target.harness;
-      if (harness === "cursor") {
-        const result = statusesByHarness.get("cursor");
-        const statuses = result && Result.isSuccess(result) ? result.success : [];
-        const native = resolveNativeMcpStatus(
-          "cursor",
+    const connections = yield* Effect.forEach(
+      candidates,
+      Effect.fnUntraced(function* (candidate) {
+        const harness = candidate.target.harness;
+        if (harness === "cursor") {
+          const result = statusesByHarness.get("cursor");
+          const statuses = result && Result.isSuccess(result) ? result.success : [];
+          const native = resolveNativeMcpStatus(
+            "cursor",
+            candidate.packageName,
+            candidate.server,
+            statuses,
+          );
+          return {
+            harness,
+            serverId: candidate.server.id,
+            serverName: candidate.server.name,
+            endpoint: candidate.server.url,
+            status: "external",
+            detail: native?.detail ?? "Authentication is managed by Cursor.",
+            authorizationUrl: null,
+            callbackRequired: false,
+            canConnect: false,
+            canDisconnect: false,
+            marketplaceUrl: candidate.target.marketplaceUrl,
+          } satisfies PluginMarketplaceMcpAuthConnection;
+        }
+        if (harness !== "codex" && harness !== "claude") {
+          return {
+            harness,
+            serverId: candidate.server.id,
+            serverName: candidate.server.name,
+            endpoint: candidate.server.url,
+            status: "unsupported",
+            detail: `${harness} does not expose MCP OAuth management yet.`,
+            authorizationUrl: null,
+            callbackRequired: false,
+            canConnect: false,
+            canDisconnect: false,
+            marketplaceUrl: candidate.target.marketplaceUrl,
+          } satisfies PluginMarketplaceMcpAuthConnection;
+        }
+        const result = statusesByHarness.get(harness);
+        if (!result || result === null || Result.isFailure(result)) {
+          return {
+            harness,
+            serverId: candidate.server.id,
+            serverName: candidate.server.name,
+            endpoint: candidate.server.url,
+            status: "unavailable",
+            detail:
+              result && Result.isFailure(result)
+                ? result.failure.message
+                : `${harness} MCP status is unavailable on this environment.`,
+            authorizationUrl: null,
+            callbackRequired: false,
+            canConnect: false,
+            canDisconnect: false,
+            marketplaceUrl: candidate.target.marketplaceUrl,
+          } satisfies PluginMarketplaceMcpAuthConnection;
+        }
+        const { native } = yield* resolveMcpConnection(
+          harness,
           candidate.packageName,
           candidate.server,
-          statuses,
+          result.success,
         );
+        if (!native) {
+          return {
+            harness,
+            serverId: candidate.server.id,
+            serverName: candidate.server.name,
+            endpoint: candidate.server.url,
+            status: "unavailable",
+            detail: `This MCP server has not appeared in ${harness} yet. Reload the provider after installation.`,
+            authorizationUrl: null,
+            callbackRequired: false,
+            canConnect: false,
+            canDisconnect: false,
+            marketplaceUrl: candidate.target.marketplaceUrl,
+          } satisfies PluginMarketplaceMcpAuthConnection;
+        }
         return {
           harness,
           serverId: candidate.server.id,
           serverName: candidate.server.name,
           endpoint: candidate.server.url,
-          status: "external",
-          detail: native?.detail ?? "Authentication is managed by Cursor.",
-          authorizationUrl: null,
-          callbackRequired: false,
-          canConnect: false,
-          canDisconnect: false,
+          status: native.status,
+          detail: native.detail,
+          authorizationUrl: native.authorizationUrl,
+          callbackRequired: native.authorizationUrl !== null && native.status === "connecting",
+          canConnect: native.canConnect,
+          canDisconnect: native.canDisconnect,
           marketplaceUrl: candidate.target.marketplaceUrl,
-        };
-      }
-      if (harness !== "codex" && harness !== "claude") {
-        return {
-          harness,
-          serverId: candidate.server.id,
-          serverName: candidate.server.name,
-          endpoint: candidate.server.url,
-          status: "unsupported",
-          detail: `${harness} does not expose MCP OAuth management yet.`,
-          authorizationUrl: null,
-          callbackRequired: false,
-          canConnect: false,
-          canDisconnect: false,
-          marketplaceUrl: candidate.target.marketplaceUrl,
-        };
-      }
-      const result = statusesByHarness.get(harness);
-      if (!result || result === null || Result.isFailure(result)) {
-        return {
-          harness,
-          serverId: candidate.server.id,
-          serverName: candidate.server.name,
-          endpoint: candidate.server.url,
-          status: "unavailable",
-          detail:
-            result && Result.isFailure(result)
-              ? result.failure.message
-              : `${harness} MCP status is unavailable on this environment.`,
-          authorizationUrl: null,
-          callbackRequired: false,
-          canConnect: false,
-          canDisconnect: false,
-          marketplaceUrl: candidate.target.marketplaceUrl,
-        };
-      }
-      const native = resolveNativeMcpStatus(
-        harness,
-        candidate.packageName,
-        candidate.server,
-        result.success,
-      );
-      if (!native) {
-        return {
-          harness,
-          serverId: candidate.server.id,
-          serverName: candidate.server.name,
-          endpoint: candidate.server.url,
-          status: "unavailable",
-          detail: `This MCP server has not appeared in ${harness} yet. Reload the provider after installation.`,
-          authorizationUrl: null,
-          callbackRequired: false,
-          canConnect: false,
-          canDisconnect: false,
-          marketplaceUrl: candidate.target.marketplaceUrl,
-        };
-      }
-      return {
-        harness,
-        serverId: candidate.server.id,
-        serverName: candidate.server.name,
-        endpoint: candidate.server.url,
-        status: native.status,
-        detail: native.detail,
-        authorizationUrl: native.authorizationUrl,
-        callbackRequired: native.authorizationUrl !== null && native.status === "connecting",
-        canConnect: native.canConnect,
-        canDisconnect: native.canDisconnect,
-        marketplaceUrl: candidate.target.marketplaceUrl,
-      };
-    });
+        } satisfies PluginMarketplaceMcpAuthConnection;
+      }),
+    );
     return { pluginId, connections } satisfies PluginMarketplaceMcpAuthState;
   });
 
@@ -3427,7 +3465,7 @@ export const makeWithOptions = Effect.fn("makeWithOptions")(function* (
           }),
       ),
     );
-    const native = resolveNativeMcpStatus(
+    const { native, endpoint } = yield* resolveMcpConnection(
       harness,
       candidate.packageName,
       candidate.server,
@@ -3440,7 +3478,7 @@ export const makeWithOptions = Effect.fn("makeWithOptions")(function* (
         detail: `This MCP server is not registered in ${harness} yet. Reload the provider after installation.`,
       });
     }
-    return { candidate, native, harness } as const;
+    return { candidate, native, harness, endpoint } as const;
   });
 
   const startMcpAuth = Effect.fn("CodexPluginMarketplace.startMcpAuth")(function* (
@@ -3450,7 +3488,7 @@ export const makeWithOptions = Effect.fn("makeWithOptions")(function* (
   ) {
     const resolved = yield* resolveMcpAuthTarget(pluginId, harness, serverId);
     const started = yield* options
-      .mcpOAuthRuntime!.start(resolved.harness, resolved.native.name)
+      .mcpOAuthRuntime!.start(resolved.harness, resolved.native.name, resolved.endpoint)
       .pipe(
         Effect.mapError(
           (error) =>
@@ -3506,17 +3544,19 @@ export const makeWithOptions = Effect.fn("makeWithOptions")(function* (
     serverId: string,
   ) {
     const resolved = yield* resolveMcpAuthTarget(pluginId, harness, serverId);
-    yield* options.mcpOAuthRuntime!.disconnect(resolved.harness, resolved.native.name).pipe(
-      Effect.mapError(
-        (error) =>
-          new PluginMarketplaceOperationError({
-            operation: "authenticate",
-            pluginId,
-            detail: `${mcpHarnessLabel(resolved.harness)} could not disconnect MCP authentication for '${serverId}'.`,
-            cause: error,
-          }),
-      ),
-    );
+    yield* options
+      .mcpOAuthRuntime!.disconnect(resolved.harness, resolved.native.name, resolved.endpoint)
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new PluginMarketplaceOperationError({
+              operation: "authenticate",
+              pluginId,
+              detail: `${mcpHarnessLabel(resolved.harness)} could not disconnect MCP authentication for '${serverId}'.`,
+              cause: error,
+            }),
+        ),
+      );
     return {
       pluginId,
       harness: resolved.harness,
