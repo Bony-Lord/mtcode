@@ -101,7 +101,7 @@ export class ProviderAccountLoginRunner extends Context.Service<
                 ...(input.apiKey !== undefined ? { apiKey: input.apiKey } : {}),
               })
               .pipe(
-                Effect.timeoutOption(LOGIN_START_TIMEOUT),
+                Effect.timeoutOption(support.startTimeoutMs ?? LOGIN_START_TIMEOUT),
                 Effect.flatMap(
                   Option.match({
                     onNone: () =>

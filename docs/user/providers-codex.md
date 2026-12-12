@@ -69,6 +69,12 @@ built-in Codex ImageGen tool uses your Codex allowance.
 
 ## Use multiple accounts
 
+**Add ChatGPT account** uses direct Codex sign-in by default and stores each
+login in its own local profile. MT Code installs the shared Codex runtime if
+needed. For a Sharing account that lacks ImageGen, add the same ChatGPT account
+with direct sign-in and select the new profile in the chat model picker.
+Existing Sharing accounts keep their connection and history.
+
 Add another ChatGPT account in **Settings → Providers**, then select the account
 from the thread's model picker. Compatible accounts can continue the same thread.
 Connecting accounts through T3 Code leaves your CLI login unchanged.

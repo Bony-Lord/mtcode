@@ -120,6 +120,29 @@ function resolveHomePath(path: Path.Path, home: string, value: string | undefine
   return path.resolve(expanded);
 }
 
+export function isolatedCodexLoginHome(
+  path: Path.Path,
+  stateDir: string,
+  instanceId: string,
+  usageProfile?: boolean,
+): string {
+  return path.join(
+    stateDir,
+    usageProfile ? "codex-usage-profiles" : "codex-accounts",
+    "profile-" + encodeURIComponent(instanceId),
+  );
+}
+
+export function isolatedCodexEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    OPENAI_API_KEY: undefined,
+    OPENAI_BASE_URL: undefined,
+    ACCESS_TOKEN: undefined,
+    T3CODE_CODEX_LAUNCH_ARGS: undefined,
+  };
+}
+
 export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(function* (
   config: CodexSettings,
 ): Effect.fn.Return<CodexHomeLayout, never, Path.Path> {

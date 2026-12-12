@@ -58,7 +58,11 @@ import * as ProcessRunner from "../processRunner.ts";
 import { ServerConfig } from "../config.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
+import {
+  isolatedCodexEnvironment,
+  isolatedCodexLoginHome,
+  resolveCodexHomeLayout,
+} from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as CodexInstallation from "../provider/CodexInstallation.ts";
@@ -4083,6 +4087,7 @@ const makePluginProviderCommands = Effect.gen(function* () {
   const path = yield* Path.Path;
   const hostEnvironment = yield* HostProcess.Environment;
   const codexInstallation = yield* CodexInstallation.CodexInstallation;
+  const serverConfig = yield* ServerConfig;
 
   const resolve = Effect.fn("PluginProviderCommands.resolve")(function* (
     harness: McpOAuthRuntime.McpOAuthHarness,
@@ -4099,8 +4104,13 @@ const makePluginProviderCommands = Effect.gen(function* () {
         hostEnvironment,
       );
       const environmentHome = environment.CODEX_HOME?.trim();
-      const homeConfig =
-        config.setupMode !== "managed" && !config.homePath.trim() && environmentHome
+      const homeConfig = config.isolatedLogin
+        ? {
+            ...config,
+            homePath: isolatedCodexLoginHome(path, serverConfig.stateDir, selected.id),
+            shadowHomePath: "",
+          }
+        : config.setupMode !== "managed" && !config.homePath.trim() && environmentHome
           ? { ...config, homePath: environmentHome }
           : config;
       const layout = yield* resolveCodexHomeLayout(homeConfig).pipe(
@@ -4114,7 +4124,7 @@ const makePluginProviderCommands = Effect.gen(function* () {
       return {
         command: Option.isSome(installed) ? installed.value.executablePath : configuredBinary,
         env: {
-          ...environment,
+          ...(config.isolatedLogin ? isolatedCodexEnvironment(environment) : environment),
           ...(config.setupMode === "managed"
             ? { CODEX_HOME: layout.sharedHomePath }
             : layout.effectiveHomePath

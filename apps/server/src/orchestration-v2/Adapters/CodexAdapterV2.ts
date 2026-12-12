@@ -140,6 +140,7 @@ import {
 } from "../../provider/CodexMcpElicitation.ts";
 import {
   materializeCodexShadowHome,
+  isolatedCodexEnvironment,
   resolveCodexHomeLayout,
 } from "../../provider/Drivers/CodexHomeLayout.ts";
 import {
@@ -2007,10 +2008,13 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
       }
     : {};
 
+  const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
   return yield* makeCodexAdapterV2({
     instanceId,
     settings,
-    environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+    environment: config.isolatedLogin
+      ? isolatedCodexEnvironment(mergedEnvironment)
+      : mergedEnvironment,
     clientFactory,
     digest,
     fileSystem,

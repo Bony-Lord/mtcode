@@ -69,6 +69,8 @@ import { makeCodexAccountLogin } from "./CodexAccountLogin.ts";
 import {
   codexContinuationIdentity,
   materializeCodexShadowHome,
+  isolatedCodexEnvironment,
+  isolatedCodexLoginHome,
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
@@ -205,20 +207,25 @@ export const CodexDriver: ProviderDriver<
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const processEnv = yield* mergeProviderInstanceEnvironment(
+    const mergedEnvironment = yield* mergeProviderInstanceEnvironment(
       environment,
       yield* HostProcess.Environment,
     );
+    const processEnv = config.isolatedLogin
+      ? isolatedCodexEnvironment(mergedEnvironment)
+      : mergedEnvironment;
     const environmentHome = processEnv.CODEX_HOME;
-    const quotaHome = config.usageProfile
-      ? pathService.join(
-          (yield* ServerConfig.ServerConfig).stateDir,
-          "codex-usage-profiles",
-          "profile-" + encodeURIComponent(instanceId),
-        )
-      : null;
-    if (quotaHome !== null) {
-      yield* fileSystem.makeDirectory(quotaHome, { recursive: true }).pipe(
+    const isolatedHome =
+      config.usageProfile || config.isolatedLogin
+        ? isolatedCodexLoginHome(
+            pathService,
+            (yield* ServerConfig.ServerConfig).stateDir,
+            instanceId,
+            config.usageProfile,
+          )
+        : null;
+    if (isolatedHome !== null) {
+      yield* fileSystem.makeDirectory(isolatedHome, { recursive: true }).pipe(
         Effect.mapError(
           (cause) =>
             new ProviderDriverError({
@@ -230,8 +237,8 @@ export const CodexDriver: ProviderDriver<
         ),
       );
     }
-    const homeConfig = quotaHome
-      ? { ...config, homePath: quotaHome, shadowHomePath: "" }
+    const homeConfig = isolatedHome
+      ? { ...config, homePath: isolatedHome, shadowHomePath: "" }
       : !config.homePath.trim() && environmentHome?.trim()
         ? { ...config, homePath: environmentHome }
         : config;
@@ -248,7 +255,9 @@ export const CodexDriver: ProviderDriver<
     // client can offer sign-in/sign-out per provider instance.
     const stampIdentity = (snapshot: ServerProviderDraft): ServerProvider => ({
       ...stampInstanceIdentity(snapshot),
-      accountLogin: CODEX_ACCOUNT_LOGIN_ADVERTISEMENT,
+      accountLogin: config.isolatedLogin
+        ? { modes: ["oauth", "deviceCode"], supportsLogout: true }
+        : CODEX_ACCOUNT_LOGIN_ADVERTISEMENT,
     });
     yield* materializeCodexShadowHome(homeLayout).pipe(
       Effect.mapError(
@@ -606,6 +615,33 @@ export const CodexDriver: ProviderDriver<
         instanceId,
         config: effectiveConfig,
         resolveExecutable: sharedExecutable,
+        ...(config.isolatedLogin
+          ? {
+              prepare: Effect.gen(function* () {
+                const initial = yield* installation.ensureInstalled;
+                const state =
+                  initial.phase === "succeeded"
+                    ? initial
+                    : yield* installation.changes.pipe(
+                        Stream.filter(
+                          (state) =>
+                            state.operationId !== initial.operationId ||
+                            state.phase === "succeeded" ||
+                            state.phase === "failed" ||
+                            state.phase === "cancelled",
+                        ),
+                        Stream.runHead,
+                        Effect.map(Option.getOrElse(() => initial)),
+                      );
+                if (state.phase !== "succeeded") {
+                  return yield* new CodexInstallation.CodexInstallationError({
+                    operation: "install",
+                    detail: state.message ?? "Could not install Codex for sign-in.",
+                  });
+                }
+              }),
+            }
+          : {}),
         environment: processEnv,
         spawner,
       }),

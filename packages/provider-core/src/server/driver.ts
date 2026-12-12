@@ -109,6 +109,7 @@ export interface ProviderAccountLoginFlow {
  * and clients fall back to directing the user at the provider CLI.
  */
 export interface ProviderAccountLoginSupport {
+  readonly startTimeoutMs?: number;
   readonly modes: ReadonlyArray<ProviderAccountLoginMode>;
   readonly supportsLogout: boolean;
   readonly start: (input: {

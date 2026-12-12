@@ -17,8 +17,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup } from "../ui/wizard";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
+import { ProviderAccountSignIn } from "./ProviderAccountSignIn";
 import { SettingsRow } from "./settingsLayout";
 
 const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -42,13 +44,16 @@ export function AddCodexAccountDialog({
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const update = useAtomCommand(serverEnvironment.updateSettings, "Add ChatGPT account");
   const [name, setName] = useState("");
+  const [useSharing, setUseSharing] = useState(false);
   const displayName = name.trim() ? `ChatGPT · ${name.trim()}` : "Аккаунт ChatGPT";
   const [instanceId, setInstanceId] = useState<ProviderInstanceId | null>(null);
   const [pending, setPending] = useState(false);
   const provider = providers?.find((candidate) => candidate.instanceId === instanceId);
   // Closes itself once the new account connects; the owner unmounts it after
   // the close animation.
-  const connected = usesChatGptSharing(provider);
+  const connected = useSharing
+    ? usesChatGptSharing(provider)
+    : provider?.auth.status === "authenticated" && provider.auth.type === "chatgpt";
   const namedAccount = useRef<ProviderInstanceId | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Persist provider-reported identity once after the new account signs in.
   useEffect(() => {
@@ -111,10 +116,12 @@ export function AddCodexAccountDialog({
             driver: CODEX_DRIVER_KIND,
             displayName,
             enabled: true,
-            ...(settings.providerInstances[ProviderInstanceId.make("codex")]
+            ...(useSharing && settings.providerInstances[ProviderInstanceId.make("codex")]
               ? { settingsProfileId: ProviderInstanceId.make("codex") }
               : {}),
-            config: { enabled: true, setupMode: "managed" },
+            config: useSharing
+              ? { enabled: true, setupMode: "managed" }
+              : { enabled: true, setupMode: "existing", isolatedLogin: true },
           },
         },
       },
@@ -143,10 +150,18 @@ export function AddCodexAccountDialog({
         />
         <WizardPanel>
           {instanceId ? (
-            provider?.setup ? (
+            useSharing && provider?.setup ? (
               renderSetup(instanceId, provider)
+            ) : !useSharing && provider?.accountLogin ? (
+              <ProviderAccountSignIn
+                environmentId={environmentId}
+                instanceId={instanceId}
+                driver="codex"
+                accountLogin={{ ...provider.accountLogin, modes: ["oauth", "deviceCode"] }}
+                isAuthenticated={connected}
+              />
             ) : (
-              <SettingsRow title="Codex runtime" description="Preparing managed setup." />
+              <SettingsRow title="Codex runtime" description="Preparing Codex sign-in." />
             )
           ) : (
             <form
@@ -167,6 +182,18 @@ export function AddCodexAccountDialog({
                     disabled={pending}
                     onChange={(event) => setName(event.target.value)}
                     placeholder="Автоматически после входа"
+                  />
+                }
+              />
+              <SettingsRow
+                title="Use ChatGPT Sharing"
+                description="Connect through an existing Sharing integration. Direct Codex sign-in supports native tools such as ImageGen on eligible accounts."
+                control={
+                  <Switch
+                    aria-label="Use ChatGPT Sharing"
+                    checked={useSharing}
+                    disabled={pending}
+                    onCheckedChange={setUseSharing}
                   />
                 }
               />

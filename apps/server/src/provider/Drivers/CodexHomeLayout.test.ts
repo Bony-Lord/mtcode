@@ -10,6 +10,8 @@ import { CodexSettings } from "@t3tools/contracts";
 import {
   CodexShadowHomeEntryConflictError,
   CodexShadowHomePathConflictError,
+  isolatedCodexEnvironment,
+  isolatedCodexLoginHome,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
@@ -40,6 +42,37 @@ const writeTextFile = Effect.fn("CodexHomeLayout.test.writeTextFile")(function* 
 });
 
 it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
+  it.effect("gives each native login its own home and preserves quota home paths", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const state = yield* makeTempDir("mt-codex-account-");
+      expect(isolatedCodexLoginHome(path, state, "first")).toBe(
+        path.join(state, "codex-accounts", "profile-first"),
+      );
+      expect(isolatedCodexLoginHome(path, state, "second")).not.toBe(
+        isolatedCodexLoginHome(path, state, "first"),
+      );
+      expect(isolatedCodexLoginHome(path, state, "first", true)).toBe(
+        path.join(state, "codex-usage-profiles", "profile-first"),
+      );
+      expect(
+        isolatedCodexEnvironment({
+          OPENAI_API_KEY: "ambient",
+          OPENAI_BASE_URL: "https://example.test",
+          ACCESS_TOKEN: "ambient",
+          T3CODE_CODEX_LAUNCH_ARGS: "--profile another",
+          PATH: "bin",
+        }),
+      ).toEqual({
+        OPENAI_API_KEY: undefined,
+        OPENAI_BASE_URL: undefined,
+        ACCESS_TOKEN: undefined,
+        T3CODE_CODEX_LAUNCH_ARGS: undefined,
+        PATH: "bin",
+      });
+    }),
+  );
+
   describe("resolveCodexHomeLayout", () => {
     it.effect("uses the shared home for continuation and the shadow home for runtime", () =>
       Effect.gen(function* () {

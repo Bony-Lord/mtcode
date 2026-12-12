@@ -39,6 +39,7 @@ interface CodexAccountLoginInput {
   /** Effective config: `homePath` already points at the account's home. */
   readonly config: CodexSettings;
   readonly resolveExecutable?: Effect.Effect<string, never, Scope.Scope>;
+  readonly prepare?: Effect.Effect<void, { readonly message: string }>;
   readonly environment: NodeJS.ProcessEnv;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
 }
@@ -122,6 +123,11 @@ export function makeCodexAccountLogin(input: CodexAccountLoginInput): ProviderAc
       mode,
       apiKey,
     }): Effect.fn.Return<ProviderAccountLoginFlow, ProviderAccountLoginError, Scope.Scope> {
+      if (input.prepare) {
+        yield* input.prepare.pipe(
+          Effect.mapError((cause) => loginFailure(input.instanceId, cause.message)),
+        );
+      }
       const client = yield* acquireLoginClient(input).pipe(
         Effect.mapError((cause) =>
           loginFailure(input.instanceId, `Could not start Codex for sign-in: ${cause.message}`),
@@ -189,7 +195,8 @@ export function makeCodexAccountLogin(input: CodexAccountLoginInput): ProviderAc
   }).pipe(Effect.scoped);
 
   return {
-    modes: ["oauth", "deviceCode", "apiKey"],
+    ...(input.prepare ? { startTimeoutMs: 300_000 } : {}),
+    modes: input.config.isolatedLogin ? ["oauth", "deviceCode"] : ["oauth", "deviceCode", "apiKey"],
     supportsLogout: true,
     start,
     logout,

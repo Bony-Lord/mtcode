@@ -364,6 +364,34 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("creates independent native Codex accounts without a shared auth home", () =>
+    Effect.gen(function* () {
+      const firstId = ProviderInstanceId.make("codex-native-first");
+      const secondId = ProviderInstanceId.make("codex-native-second");
+      const account = {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config: makeCodexConfig({
+          enabled: true,
+          setupMode: "existing",
+          isolatedLogin: true,
+        }),
+      };
+      const { registry } = yield* makeProviderInstanceRegistry({
+        drivers: [CodexDriver],
+        configMap: { [firstId]: account, [secondId]: account },
+      });
+      const first = yield* registry.getInstance(firstId);
+      const second = yield* registry.getInstance(secondId);
+      expect(first?.accountLogin?.modes).toEqual(["oauth", "deviceCode"]);
+      expect(second?.accountLogin?.modes).toEqual(["oauth", "deviceCode"]);
+      expect(first?.continuationIdentity?.continuationKey).toContain("codex-accounts");
+      expect(first?.continuationIdentity?.continuationKey).not.toEqual(
+        second?.continuationIdentity?.continuationKey,
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("treats an explicit in-config enabled:false as disabling despite the envelope", () =>
     Effect.gen(function* () {
       const staleId = ProviderInstanceId.make("codex_stale");
