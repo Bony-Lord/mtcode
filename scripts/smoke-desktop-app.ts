@@ -21,6 +21,7 @@ const { values } = NodeUtil.parseArgs({
     executable: { type: "string" },
     // An unpackaged app directory for a plain Electron executable, as PR CI runs it.
     app: { type: "string" },
+    "fixture-db": { type: "string", default: FIXTURE_DB },
     "artifacts-dir": { type: "string" },
     "check-account-menu": { type: "boolean" },
   },
@@ -28,14 +29,14 @@ const { values } = NodeUtil.parseArgs({
 const executable = values.executable;
 if (!executable)
   throw new Error(
-    "Usage: smoke-desktop-app.ts --executable <app> [--app <dir>] [--artifacts-dir <dir>]",
+    "Usage: smoke-desktop-app.ts --executable <app> [--app <dir>] [--fixture-db <file>] [--artifacts-dir <dir>]",
   );
 const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-launch-check");
 
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launch-"));
 const t3Home = NodePath.join(home, "t3");
 NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
-NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
+NodeFS.copyFileSync(values["fixture-db"], NodePath.join(t3Home, "userdata/statev2.sqlite"));
 if (values["check-account-menu"]) {
   NodeFS.writeFileSync(
     NodePath.join(t3Home, "userdata/settings.json"),
