@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import {
+  buildThreadActionMenuItems,
+  threadFolderDestinations,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
@@ -26,6 +31,43 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("offers live folders in the chat's environment including its original project", () => {
+    const environmentId = EnvironmentId.make("local");
+    const projectId = ProjectId.make("origin");
+    const folderProjectId = ProjectId.make("current");
+    const projects = [
+      { environmentId, id: projectId, title: "Original", workspaceRoot: "/original" },
+      { environmentId, id: folderProjectId, title: "Current", workspaceRoot: "/current" },
+      {
+        environmentId,
+        id: ProjectId.make("closed"),
+        title: "Archived",
+        workspaceRoot: "/closed",
+        archivedAt: "2026-08-01T00:00:00Z",
+      },
+      {
+        environmentId: EnvironmentId.make("remote"),
+        id: ProjectId.make("target"),
+        title: "Remote",
+        workspaceRoot: "/remote",
+      },
+    ];
+    const folders = threadFolderDestinations(
+      { environmentId, projectId, folderProjectId },
+      projects,
+    );
+    expect(folders.map((folder) => folder.id)).toEqual(["move-folder:origin"]);
+    expect(
+      buildThreadActionMenuItems({
+        ...baseState,
+        canOperate: false,
+        folderDestinations: folders,
+      }).find((item) => item.id === "move-folder"),
+    ).toMatchObject({
+      disabled: true,
+      children: [{ id: "move-folder:origin", disabled: true }],
+    });
+  });
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

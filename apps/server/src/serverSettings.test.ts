@@ -19,8 +19,11 @@ import {
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import { codexQuotaInstanceId } from "@t3tools/shared/usageLimits";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -31,6 +34,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -42,6 +46,7 @@ import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
+import { isolatedCodexLoginHome } from "./provider/Drivers/CodexHomeLayout.ts";
 
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodePersistedWorktreesDirectory = Schema.decodeUnknownEffect(
@@ -142,6 +147,60 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect.each(["at the deadline", "on startup"] as const)(
+    "expires an isolated Codex login and its quota login %s",
+    (when) =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = ProviderDriverKind.make("codex");
+        const id = ProviderInstanceId.make("codex_temporary");
+        const quota = codexQuotaInstanceId(id);
+        const permanent = ProviderInstanceId.make("codex_permanent");
+        const expiresAt = DateTime.formatIso(
+          DateTime.makeUnsafe((yield* Clock.currentTimeMillis) + 60_000),
+        );
+        const home = isolatedCodexLoginHome(path, stateDir, id);
+        yield* fs.makeDirectory(home, { recursive: true });
+        yield* fs.writeFileString(path.join(home, "auth.json"), "{}");
+        yield* fs.writeFileString(path.join(home, "history.jsonl"), "history");
+        for (const [instanceId, instance] of [
+          [id, { driver, expiresAt, config: { isolatedLogin: true } }],
+          [quota, { driver, hidden: true, config: { usageProfile: true } }],
+          [permanent, { driver, config: { isolatedLogin: true } }],
+        ] as const) {
+          yield* service.updateProviderInstance({ operation: "create", instanceId, instance });
+        }
+        const changes = yield* service.subscribeChanges;
+        if (when === "on startup") {
+          yield* TestClock.adjust("2 minutes");
+          yield* service.start;
+        } else {
+          yield* service.start;
+          yield* TestClock.adjust("59 seconds");
+          assert.isDefined((yield* service.getSettings).providerInstances[id]);
+          yield* TestClock.adjust("1 second");
+        }
+        const expired = yield* changes.pipe(
+          Stream.filter((settings) => settings.providerInstances[id] === undefined),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        assert.isUndefined(expired.providerInstances[quota]);
+        assert.isDefined(expired.providerInstances[permanent]);
+        assert.isFalse(yield* fs.exists(path.join(home, "auth.json")));
+        assert.isTrue(yield* fs.exists(path.join(home, "history.jsonl")));
+        yield* Effect.flip(
+          service.updateProviderInstance({
+            operation: "upsert",
+            instanceId: id,
+            instance: { driver, expiresAt },
+          }),
+        );
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("serializes concurrent model preference edits without cancelling duplicate adds", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

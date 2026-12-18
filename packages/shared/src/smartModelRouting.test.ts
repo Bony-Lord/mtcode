@@ -25,7 +25,7 @@ it("distinguishes sharing, quota and transient transport failures", () => {
       ...failure,
       class: "transport_error",
       code: "responseStreamDisconnected",
-      message: "Selected model is at capacity. Please try a different model.",
+      message: "The model is at capacity. Please try a different model.",
     }),
   ).toBe("model_capacity");
   expect(

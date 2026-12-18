@@ -1,4 +1,4 @@
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem, EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 
 export type ThreadActionMenuId =
@@ -6,6 +6,8 @@ export type ThreadActionMenuId =
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
+  | "move-folder"
+  | `move-folder:${string}`
   | "project-settings"
   | "pin"
   | "unpin"
@@ -90,6 +92,36 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  readonly folderDestinations?: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>;
+}
+
+export function threadFolderDestinations(
+  thread: {
+    environmentId: EnvironmentId;
+    projectId: ProjectId;
+    folderProjectId?: ProjectId | null;
+  },
+  projects: ReadonlyArray<{
+    environmentId: EnvironmentId;
+    id: ProjectId;
+    title: string;
+    workspaceRoot: string;
+    archivedAt?: string | null | undefined;
+  }>,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const current = thread.folderProjectId ?? thread.projectId;
+  return projects
+    .filter(
+      (project) =>
+        project.environmentId === thread.environmentId &&
+        project.archivedAt == null &&
+        project.id !== current,
+    )
+    .map((project) => ({
+      id: `move-folder:${project.id}`,
+      label: project.title,
+      detail: project.workspaceRoot,
+    }));
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -122,6 +154,17 @@ export function buildThreadActionMenuItems(
             id: "new-thread-on-branch" as const,
             label: `New thread on ${state.branch}`,
             icon: "message-square-plus",
+          },
+        ]
+      : []),
+    ...(state.folderDestinations?.length
+      ? [
+          {
+            id: "move-folder" as const,
+            label: "Переместить в папку",
+            icon: "folder",
+            detail: "Рабочий каталог чата сохранится",
+            children: state.folderDestinations,
           },
         ]
       : []),
@@ -261,6 +304,7 @@ export function buildThreadActionMenuItems(
       );
   const visibleActions: ReadonlyArray<ThreadActionMenuId> = [
     "rename",
+    "move-folder",
     "pin",
     "unpin",
     "settle",

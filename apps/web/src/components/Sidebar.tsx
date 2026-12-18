@@ -171,6 +171,7 @@ import { ProjectRowActions } from "./ProjectComboboxRow";
 import {
   buildDraftActionMenuItems,
   buildThreadActionMenuItems,
+  threadFolderDestinations,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
 import {
@@ -1104,9 +1105,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         project.memberProjectRefs.map((member) => `${member.environmentId}:${member.projectId}`),
       ),
   );
-  const visibleThreads = threads.filter(
-    (thread) => !archivedProjectRefs.has(`${thread.environmentId}:${thread.projectId}`),
-  );
+  const visibleThreads = threads.flatMap((thread) => {
+    const folderId = thread.folderProjectId;
+    const folderKey = folderId == null ? null : (`${thread.environmentId}:${folderId}` as const);
+    const validFolder =
+      folderKey !== null && projectByKey.has(folderKey) && !archivedProjectRefs.has(folderKey);
+    if (validFolder) return [thread];
+    if (archivedProjectRefs.has(`${thread.environmentId}:${thread.projectId}`)) return [];
+    return [thread.folderProjectId == null ? thread : { ...thread, folderProjectId: null }];
+  });
   const listedThreads =
     promotingDraftThreadKeys.length === 0
       ? visibleThreads
@@ -1140,7 +1147,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     isSearching: isSearchingThreads,
     scopedProjectKeys: chosenScopeProjectKeys,
     delegatedUnderParent,
-    findThread: (key) => threads.find((candidate) => threadShellKey(candidate) === key),
+    findThread: (key) => visibleThreads.find((candidate) => threadShellKey(candidate) === key),
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
@@ -1200,7 +1207,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadSearchQuery,
     scopedProjectGroups.length === 0
       ? {}
-      : { projectIds: scopedProjectRefs.map((projectRef) => projectRef.projectId) },
+      : {
+          projectIds: [
+            ...new Set([
+              ...scopedProjectRefs.map((projectRef) => projectRef.projectId),
+              ...visibleThreads.flatMap((thread) =>
+                thread.folderProjectId &&
+                scopedProjectKeys?.has(`${thread.environmentId}:${thread.folderProjectId}`)
+                  ? [thread.projectId]
+                  : [],
+              ),
+            ]),
+          ],
+        },
   );
   const routeDraftIdForRows = routeTarget?.kind === "draft" ? routeTarget.draftId : null;
   const visibleDraftSessionCount = useComposerDraftStore((store) => {
@@ -2675,6 +2694,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              folderDestinations: serverConfigs.get(thread.environmentId)?.environment.capabilities
+                .threadFolderPlacement
+                ? threadFolderDestinations(thread, projects)
+                : [],
               supports: {
                 settlement: configLoaded,
                 autoSettleOptOut: supportsAutoSettleOptOut,
@@ -2689,6 +2712,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (threadActionRequiresOperate(clicked.value) && !checkThreadOperations([thread])) return;
+        if (clicked.value.startsWith("move-folder:")) {
+          const target = ProjectId.make(clicked.value.slice("move-folder:".length));
+          const result = await updateThreadMetadata({
+            environmentId: thread.environmentId,
+            input: {
+              threadId: thread.id,
+              folderProjectId: target === thread.projectId ? null : target,
+            },
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: "Не удалось переместить чат",
+                description: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }
+          return;
+        }
         if (clicked.value?.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"

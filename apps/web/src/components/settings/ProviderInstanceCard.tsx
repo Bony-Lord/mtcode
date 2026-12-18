@@ -9,14 +9,19 @@ import {
   ExternalLinkIcon,
   LayersIcon,
   PlusIcon,
-  Trash2Icon,
   XIcon,
   LockIcon,
   LockOpenIcon,
 } from "lucide-react";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
-import { Fragment, useState, type ReactElement, type ReactNode } from "react";
+import {
+  Fragment,
+  useState,
+  type MouseEventHandler,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import {
   isProviderDriverKind,
   resolveProviderInstanceEnabled,
@@ -682,10 +687,10 @@ interface ProviderInstanceCardProps {
   readonly mode: "list" | "editor";
   readonly selected?: boolean | undefined;
   readonly onSelect?: (() => void) | undefined;
+  readonly onAccountContextMenu?: MouseEventHandler<HTMLButtonElement> | undefined;
   readonly readOnly?: boolean | undefined;
   readonly canWriteSettings?: boolean;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => Promise<boolean>;
-  readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
   readonly newThreadDefaults?: ReactNode;
@@ -761,10 +766,10 @@ export function ProviderInstanceCard({
   mode,
   selected = false,
   onSelect,
+  onAccountContextMenu,
   readOnly = false,
   canWriteSettings = true,
   onUpdate,
-  onDelete,
   headerAction,
   setup,
   newThreadDefaults,
@@ -1152,6 +1157,8 @@ export function ProviderInstanceCard({
             type="button"
             className="pointer-events-auto absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             onClick={onSelect}
+            onContextMenu={onAccountContextMenu}
+            aria-haspopup={onAccountContextMenu ? "menu" : undefined}
             aria-label={`Select ${displayName}`}
             aria-pressed={selected}
           />
@@ -1234,18 +1241,6 @@ export function ProviderInstanceCard({
         className={cn("inline-flex items-center gap-1 empty:hidden", readOnly && "opacity-50")}
       >
         {titleTailNode}
-        {onDelete ? (
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost-destructive"
-            disabled={readOnly}
-            onClick={onDelete}
-            aria-label={`Delete instance ${instanceId}`}
-          >
-            <Trash2Icon />
-          </Button>
-        ) : null}
       </span>
     </div>
   );

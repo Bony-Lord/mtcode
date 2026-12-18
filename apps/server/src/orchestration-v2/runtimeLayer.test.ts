@@ -10949,6 +10949,24 @@ it.layer(layerSharedApplicationDataPlaneTest)("snooze projection", (it) => {
         `Thread ${busyThreadId} still has work in progress. Finish or stop it first.`,
       );
 
+      const place = (folderProjectId: ProjectId | null, suffix: string) =>
+        orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`${busyThreadId}-folder-${suffix}`),
+          threadId: busyThreadId,
+          folderProjectId,
+        });
+      yield* place(otherProjectId, "other");
+      const placed = (yield* orchestrator.getShellSnapshot()).threads.find(
+        (thread) => thread.id === busyThreadId,
+      );
+      assert.equal(placed?.folderProjectId, otherProjectId);
+      assert.equal(placed?.projectId, scratchProjectId);
+      assert.equal(placed?.worktreePath, folder);
+      assert.isNotNull(placed?.activeRunId);
+      yield* place(ProjectId.make("missing"), "missing").pipe(Effect.flip);
+      yield* place(null, "clear");
+
       yield* adopt(idleThreadId, folderProjectId, "folder");
       const shell = yield* orchestrator.getShellSnapshot();
       const moved = shell.threads.find((thread) => thread.id === idleThreadId);
@@ -10956,6 +10974,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("snooze projection", (it) => {
       assert.isNull(moved?.worktreePath);
       const stayed = shell.threads.find((thread) => thread.id === busyThreadId);
       assert.equal(stayed?.projectId, scratchProjectId);
+      assert.isNull(stayed?.folderProjectId);
     }),
   );
 });

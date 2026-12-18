@@ -351,10 +351,24 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     };
   }
 
+  const instance = createResult.success;
+  const snapshot = instance.snapshot;
+  const withVisibility = (status: ServerProvider): ServerProvider =>
+    entry.hidden ? { ...status, hidden: true } : status;
   return {
     kind: "live" as const,
     live: {
-      instance: createResult.success,
+      instance: entry.hidden
+        ? {
+            ...instance,
+            snapshot: {
+              ...snapshot,
+              getSnapshot: snapshot.getSnapshot.pipe(Effect.map(withVisibility)),
+              refresh: snapshot.refresh.pipe(Effect.map(withVisibility)),
+              streamChanges: snapshot.streamChanges.pipe(Stream.map(withVisibility)),
+            },
+          }
+        : instance,
       scope: childScope,
       entry,
       secrets,
@@ -474,7 +488,10 @@ const makeReconcile = <R>(input: {
         if (result.kind === "live") {
           builtEntries.set(instanceId, result.live);
         } else {
-          builtUnavailable.set(instanceId, result.snapshot);
+          builtUnavailable.set(
+            instanceId,
+            entry.hidden ? { ...result.snapshot, hidden: true } : result.snapshot,
+          );
           if (result.secretsUnreadable) builtSecretsUnreadable.set(instanceId, entry);
         }
       }

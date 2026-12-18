@@ -23,7 +23,7 @@ export function isCodexSharingEligibilityFailure(
 }
 
 export function isCodexModelAtCapacity(message: string): boolean {
-  return /\bselected model is at capacity\b/i.test(message);
+  return /\bmodel is (?:at )?capacity\b/i.test(message);
 }
 
 type ErrorTurnItem = Extract<OrchestrationV2TurnItem, { type: "error" }>;

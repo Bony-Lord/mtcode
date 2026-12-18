@@ -613,6 +613,7 @@ export function resolveSidebarRowThreadId(
 export function filterSidebarV2VisibleThreads<
   T extends Pick<SidebarThreadSummary, "archivedAt" | "environmentId" | "id" | "lineage"> & {
     projectId: string;
+    folderProjectId?: string | null;
   },
 >(
   threads: readonly T[],
@@ -628,7 +629,9 @@ export function filterSidebarV2VisibleThreads<
         delegatedUnderParent,
       ) &&
       (scopedProjectKeys === null ||
-        scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
+        scopedProjectKeys.has(
+          `${thread.environmentId}:${thread.folderProjectId ?? thread.projectId}`,
+        )),
   );
 }
 
@@ -1070,7 +1073,7 @@ export function groupSidebarThreadsByProject<
       readonly projectId: string;
     }>;
   },
-  TThread extends Pick<SidebarThreadSummary, "environmentId" | "projectId">,
+  TThread extends Pick<SidebarThreadSummary, "environmentId" | "projectId" | "folderProjectId">,
 >(
   groups: readonly TGroup[],
   threads: readonly TThread[],
@@ -1084,7 +1087,11 @@ export function groupSidebarThreadsByProject<
     }
   }
   for (const thread of threads) {
-    folderByProject.get(`${thread.environmentId}:${thread.projectId}`)?.threads.push(thread);
+    const folder =
+      folderByProject.get(
+        `${thread.environmentId}:${thread.folderProjectId ?? thread.projectId}`,
+      ) ?? folderByProject.get(`${thread.environmentId}:${thread.projectId}`);
+    folder?.threads.push(thread);
   }
   return folders.filter((folder) => folder.threads.length > 0 || keepEmpty(folder.group));
 }

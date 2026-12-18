@@ -22,6 +22,7 @@ const { values } = NodeUtil.parseArgs({
     // An unpackaged app directory for a plain Electron executable, as PR CI runs it.
     app: { type: "string" },
     "artifacts-dir": { type: "string" },
+    "check-account-menu": { type: "boolean" },
   },
 });
 const executable = values.executable;
@@ -35,6 +36,21 @@ const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-launc
 const t3Home = NodePath.join(home, "t3");
 NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
+if (values["check-account-menu"]) {
+  NodeFS.writeFileSync(
+    NodePath.join(t3Home, "userdata/settings.json"),
+    JSON.stringify({
+      providerInstances: {
+        "codex-release-check": {
+          driver: "codex",
+          displayName: "Release fixture account",
+          enabled: true,
+          config: { setupMode: "existing", isolatedLogin: true },
+        },
+      },
+    }),
+  );
+}
 
 let step = "launching the app";
 let app: ElectronApplication | undefined;
@@ -66,6 +82,39 @@ try {
     step = "opening the thread";
     await thread.click();
     await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
+    if (values["check-account-menu"]) {
+      step = "opening the account context menu";
+      await app.evaluate(({ Menu }) => {
+        const accountMenu = Promise.withResolvers<string[]>();
+        Reflect.set(Menu, "releaseAccountMenu", accountMenu.promise);
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function (options) {
+          const labels = this.items.map((item) => item.label);
+          if (!labels.includes("Настройки аккаунта")) return popup.call(this, options);
+          accountMenu.resolve(labels);
+          options?.callback?.();
+        };
+      });
+      await page.evaluate(() => {
+        window.location.hash = "/settings/providers?instanceId=codex-release-check";
+      });
+      await page.getByRole("button", { name: "Select Release fixture account" }).click({
+        button: "right",
+        timeout: STEP_TIMEOUT_MS,
+      });
+      const actions = await app.evaluate(
+        ({ Menu }, timeout) =>
+          Promise.race([
+            Reflect.get(Menu, "releaseAccountMenu") as Promise<string[]>,
+            new Promise<string[]>((resolve) => setTimeout(() => resolve([]), timeout).unref()),
+          ]),
+        STEP_TIMEOUT_MS,
+      );
+      if (!actions.includes("Скрыть аккаунт") || !actions.includes("Удалить вход")) {
+        throw new Error(`The account menu is missing expected actions: ${actions.join(", ")}`);
+      }
+      console.log("Desktop account menu check passed.");
+    }
   } catch (error) {
     NodeFS.mkdirSync(artifactsDir, { recursive: true });
     await page

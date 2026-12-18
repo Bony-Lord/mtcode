@@ -5,7 +5,7 @@ import {
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
   type UsageLimitsReport,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type ProviderConsumeResetCreditInput,
   type ServerProviderSlashCommand,
   isProviderAvailable,
@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 
 import * as DateTime from "effect/DateTime";
+import * as Hash from "effect/Hash";
 import { modelFamily } from "./model.ts";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
@@ -291,9 +292,27 @@ function cursorUsageWindowRank(id: string): number {
   return rank < 0 ? CURSOR_USAGE_WINDOWS.length : rank;
 }
 
+export function codexQuotaInstanceId(instanceId: ProviderInstanceId): ProviderInstanceId {
+  return ProviderInstanceId.make(
+    instanceId.length <= 58
+      ? "quota-" + instanceId
+      : "quota-" + instanceId.slice(0, 48) + "-" + (Hash.string(instanceId) >>> 0).toString(36),
+  );
+}
+
+export function isLimitAccountVisible(provider: ServerProvider): boolean {
+  return (
+    !provider.hidden &&
+    (provider.driver !== "codex" ||
+      (!provider.instanceId.startsWith("quota-") &&
+        !provider.instanceId.startsWith("codex-quota-")))
+  );
+}
+
 function providersWithLimits(providers: readonly ServerProvider[]): readonly ServerProvider[] {
   return providers.filter(
     (provider) =>
+      isLimitAccountVisible(provider) &&
       provider.enabled &&
       provider.installed &&
       isProviderAvailable(provider) &&
@@ -399,6 +418,8 @@ export function providerUsageDisplaySource(
   }
   const logins = providers.filter(
     (provider) =>
+      (isLimitAccountVisible(provider) ||
+        provider.instanceId === codexQuotaInstanceId(selected.instanceId)) &&
       provider.enabled &&
       provider.installed &&
       provider.driver === "codex" &&
@@ -542,26 +563,37 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   const resolveKey = accountKeyResolver(
     [...presentations.values()].flatMap((presentation) => [
       ...(presentation.serverConfig?.providers ?? [])
-        .filter((provider) => provider.enabled && provider.installed)
+        .filter(
+          (provider) => isLimitAccountVisible(provider) && provider.enabled && provider.installed,
+        )
         .map(nativeReport),
       ...(presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) => source.accounts),
     ]),
   );
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
-      merge(resolveKey(nativeReport(provider)) ?? `${environmentId}:${provider.instanceId}`, {
+    const providers = presentation.serverConfig?.providers ?? [];
+    for (const provider of providers) {
+      if (
+        !isLimitAccountVisible(provider) ||
+        !provider.enabled ||
+        !provider.installed ||
+        !isProviderAvailable(provider)
+      )
+        continue;
+      const source = providerUsageDisplaySource(provider, providers) ?? provider;
+      if (!source.usageLimits || limitsNotice(source.usageLimits) !== null) continue;
+      merge(resolveKey(nativeReport(source)) ?? `${environmentId}:${source.instanceId}`, {
         key: `${environmentId}:${provider.instanceId}`,
         driver: provider.driver,
         displayName: provider.displayName?.trim() || null,
         email: provider.auth.email,
-        plan: provider.auth.label,
+        plan: source.auth.label ?? provider.auth.label,
         accentColor: provider.accentColor,
         environments: [{ environmentId, label }],
         sourceLabel: null,
-        redeem: { environmentId, input: { instanceId: provider.instanceId } },
-        limits: provider.usageLimits,
+        redeem: { environmentId, input: { instanceId: source.instanceId } },
+        limits: source.usageLimits,
       });
     }
   }

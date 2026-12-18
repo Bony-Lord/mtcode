@@ -14,6 +14,7 @@ import {
   type LimitPoolWindow,
   paceRemainingPercent,
   providerUsageDisplaySource,
+  isLimitAccountVisible,
   remainingPercent,
   type ResetCreditChoice,
   resetCreditChoices,
@@ -649,7 +650,7 @@ function accountLimitRows(
     const profiles = providers.filter(
       (provider) =>
         provider.installed &&
-        !provider.instanceId.startsWith("codex-quota-") &&
+        isLimitAccountVisible(provider) &&
         (includeAll ||
           (provider.enabled &&
             (provider.auth.status === "authenticated" ||

@@ -15,7 +15,14 @@ it("inherits changing common settings and keeps account credentials private", ()
     codex: {
       driver: "codex",
       usagePolicy: { sessionMaxUsedPercent: 25, weeklyMaxUsedPercent: 4 },
-      config: { binaryPath: "shared.exe", homePath: "main-home", apiKey: "private" },
+      config: {
+        binaryPath: "shared.exe",
+        homePath: "main-home",
+        apiKey: "private",
+        setupMode: "managed",
+        isolatedLogin: true,
+        usageProfile: true,
+      },
       environment: [{ name: "OPENAI_API_KEY", value: "private", sensitive: true }],
     },
     account: {
@@ -23,6 +30,7 @@ it("inherits changing common settings and keeps account credentials private", ()
       settingsProfileId: "codex",
       config: { setupMode: "managed", shadowHomePath: "account-home" },
     },
+    direct: { driver: "codex", settingsProfileId: "codex", config: { isolatedLogin: true } },
   });
   const resolved = resolveProviderInstanceProfiles(source).account!;
   expect(resolved.usagePolicy).toBeUndefined();
@@ -32,6 +40,10 @@ it("inherits changing common settings and keeps account credentials private", ()
     shadowHomePath: "account-home",
   });
   expect(resolved.environment).toEqual([]);
+  expect(resolveProviderInstanceProfiles(source).direct!.config).toEqual({
+    binaryPath: "shared.exe",
+    isolatedLogin: true,
+  });
   const changed = { ...source, codex: { ...source.codex!, config: { binaryPath: "updated.exe" } } };
   expect(resolveProviderInstanceProfiles(changed).account!.config).toMatchObject({
     binaryPath: "updated.exe",

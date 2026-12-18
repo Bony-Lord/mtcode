@@ -67,13 +67,6 @@ function codexProvider(
   };
 }
 
-function createdInstanceId(): ProviderInstanceId {
-  const [call] = setup.update.mock.calls as unknown as [
-    [{ input: { patch: { providerInstances: Record<string, unknown> } } }],
-  ];
-  return ProviderInstanceId.make(Object.keys(call[0].input.patch.providerInstances)[0]!);
-}
-
 function Owner({
   onClose,
   onAccountCreated,
@@ -97,6 +90,7 @@ function Owner({
 
 describe("AddCodexAccountDialog", () => {
   it("plays its close animation before the owner unmounts it once the account connects", async () => {
+    setup.update.mockClear();
     const atom = Atom.make<ReadonlyArray<ServerProvider> | null>([]).pipe(Atom.keepAlive);
     providersAtom.current = atom;
     const onClose = vi.fn();
@@ -114,8 +108,21 @@ describe("AddCodexAccountDialog", () => {
       </AppAtomRegistryProvider>,
     );
 
+    await userEvent.click(page.getByRole("switch", { name: "Use ChatGPT Sharing" }));
+    await userEvent.selectOptions(page.getByLabelText("Срок действия входа"), "60");
     await userEvent.click(page.getByRole("button", { name: "Continue" }));
-    const instanceId = createdInstanceId();
+    await vi.waitFor(() => expect(onAccountCreated).toHaveBeenCalledOnce());
+    const instanceId = onAccountCreated.mock.calls[0]![0] as ProviderInstanceId;
+    expect(setup.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          providerInstanceMutation: expect.objectContaining({
+            instanceId,
+            instance: expect.objectContaining({ expiresAt: expect.any(String) }),
+          }),
+        }),
+      }),
+    );
     await act(() => registry.set(atom, [codexProvider(instanceId, { status: "unauthenticated" })]));
     // Telling the owner about the account does not skip the dialog's own sign-in.
     await expect.element(page.getByText("Sign in to ChatGPT")).toBeVisible();

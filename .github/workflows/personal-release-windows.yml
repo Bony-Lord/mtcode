@@ -44,7 +44,27 @@ jobs:
           T3CODE_DESKTOP_VERSION: ${{ inputs.version }}
           T3CODE_DESKTOP_DISTRO: munim
           T3CODE_DESKTOP_UPDATE_REPOSITORY: Bony-Lord/mtcode
+          T3CODE_DESKTOP_KEEP_STAGE: "true"
         run: pnpm exec vp run dist:desktop:win:x64
+
+      - name: Launch packaged app against the upgrade fixture
+        shell: pwsh
+        run: |
+          $stages = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 't3code-desktop-win-stage-*')
+          $apps = @($stages | ForEach-Object {
+            $app = Join-Path $_.FullName 'app/dist/win-unpacked/MT Code.exe'
+            if (Test-Path -LiteralPath $app -PathType Leaf) { $app }
+          })
+          if ($apps.Count -ne 1) { throw "Expected one unpacked Windows app, found $($apps.Count)" }
+          node scripts/smoke-desktop-app.ts --executable $apps[0] --artifacts-dir "$env:RUNNER_TEMP/desktop-launch-check" --check-account-menu
+
+      - name: Upload launch diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-launch-diagnostics
+          path: ${{ runner.temp }}/desktop-launch-check
+          if-no-files-found: ignore
 
       - name: Verify and publish release
         shell: pwsh

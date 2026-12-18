@@ -1670,9 +1670,9 @@ describe("groupSidebarThreadsByProject", () => {
     ];
 
     const threads = [
-      thread("a", localEnvironmentId, t3code),
+      { ...thread("a", localEnvironmentId, t3code), folderProjectId: fleet },
       thread("orphan", localEnvironmentId, ProjectId.make("deleted")),
-      thread("b", remoteEnvironmentId, t3codeRemote),
+      { ...thread("b", remoteEnvironmentId, t3codeRemote), folderProjectId: fleet },
     ];
     const summarize = (keepEmpty: (group: (typeof groups)[number]) => boolean) =>
       groupSidebarThreadsByProject(groups, threads, keepEmpty).map((folder) => ({
@@ -1681,15 +1681,19 @@ describe("groupSidebarThreadsByProject", () => {
       }));
 
     expect(summarize(() => true)).toEqual([
-      { projectKey: "t3code", threads: ["a", "b"] },
-      { projectKey: "fleet", threads: [] },
+      { projectKey: "t3code", threads: ["b"] },
+      { projectKey: "fleet", threads: ["a"] },
       { projectKey: "notes", threads: [] },
     ]);
-    expect(summarize(() => false)).toEqual([{ projectKey: "t3code", threads: ["a", "b"] }]);
+    expect(summarize(() => false)).toEqual([
+      { projectKey: "t3code", threads: ["b"] },
+      { projectKey: "fleet", threads: ["a"] },
+    ]);
     // A pinned project keeps its empty folder while other empty projects drop out.
-    expect(summarize((group) => group.projectKey === "fleet")).toEqual([
-      { projectKey: "t3code", threads: ["a", "b"] },
-      { projectKey: "fleet", threads: [] },
+    expect(summarize((group) => group.projectKey === "notes")).toEqual([
+      { projectKey: "t3code", threads: ["b"] },
+      { projectKey: "fleet", threads: ["a"] },
+      { projectKey: "notes", threads: [] },
     ]);
   });
 });

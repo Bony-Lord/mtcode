@@ -482,7 +482,7 @@ it.effect.each(["identity", "sharing"] as const)(
             Option.getOrThrow(yield* h.auth.read),
             before.find((record) => record.accessToken),
           );
-          assert.lengthOf(h.storedRecords().find((record) => record.profiles).profiles, 2);
+          assert.lengthOf(h.storedRecords().find((record) => record.profiles).profiles, 1);
         } else assert.deepEqual(h.storedRecords(), before);
       }),
     ),
@@ -1092,44 +1092,40 @@ it.effect.each([
   ),
 );
 
-it.effect(
-  "retains both profiles and reuses the original account's client and callback when returning from another account",
-  () =>
-    provision(
-      Effect.gen(function* () {
-        const bytes = new Map<string, Uint8Array>();
-        const first = yield* makeHarnessFor(instanceId, bytes);
-        yield* first.signIn;
-        yield* first.phase("succeeded");
-        const redirectUri = first.authorizationRequests[0]!.searchParams.get("redirect_uri");
-        first.setIdentity("other-user", "other@example.test");
-        first.setCallbackClientId("oaiapp_other_account");
-        yield* first.changeAccount;
-        const changed = yield* first.phase("succeeded");
-        assert.isTrue(
-          changed.methods!.some((method) => method.id === "chatgpt-profile:oaiapp_test"),
-        );
-        assert.isTrue(
-          changed.methods!.some((method) => method.id === "chatgpt-profile:oaiapp_other_account"),
-        );
-        yield* first.auth.controller.logout(Effect.void);
-        const restarted = yield* makeHarnessFor(instanceId, bytes);
-        yield* restarted.reconnectProfile("oaiapp_test");
-        yield* restarted.phase("succeeded");
-        assert.strictEqual(
-          restarted.authorizationRequests[0]!.searchParams.get("client_id"),
-          "oaiapp_test",
-        );
-        assertSameCallback(
-          restarted.authorizationRequests[0]!.searchParams.get("redirect_uri"),
-          redirectUri,
-        );
-        assert.strictEqual(Option.getOrThrow(yield* restarted.auth.read).subject, "user-test");
-      }),
-    ),
+it.effect("replaces the old login, including its credentials, after changing accounts", () =>
+  provision(
+    Effect.gen(function* () {
+      const bytes = new Map<string, Uint8Array>();
+      const first = yield* makeHarnessFor(instanceId, bytes);
+      yield* first.signIn;
+      yield* first.phase("succeeded");
+      first.setIdentity("other-user", "other@example.test");
+      first.setCallbackClientId("oaiapp_other_account");
+      yield* first.changeAccount;
+      const changed = yield* first.phase("succeeded");
+      assert.isFalse(
+        changed.methods!.some((method) => method.id === "chatgpt-profile:oaiapp_test"),
+      );
+      assert.isTrue(
+        changed.methods!.some((method) => method.id === "chatgpt-profile:oaiapp_other_account"),
+      );
+      const restarted = yield* makeHarnessFor(instanceId, bytes);
+      assert.strictEqual(Option.getOrThrow(yield* restarted.auth.read).subject, "other-user");
+      assert.deepEqual(
+        restarted
+          .storedRecords()
+          .filter((record) => record.accessToken)
+          .map((record) => record.clientId),
+        ["oaiapp_other_account"],
+      );
+      yield* Effect.flip(
+        restarted.auth.controller.reconnectProfile!("chatgpt-profile:oaiapp_test"),
+      );
+    }),
+  ),
 );
 
-it.effect("preserves legacy profiles with the same email and subject", () =>
+it.effect("uses the active legacy profile and removes duplicates on reauthorization", () =>
   provision(
     Effect.gen(function* () {
       const bytes = new Map<string, Uint8Array>();
@@ -1175,12 +1171,12 @@ it.effect("preserves legacy profiles with the same email and subject", () =>
         restarted.authorizationRequests[0]!.searchParams.get("redirect_uri"),
         redirectUri,
       );
-      assert.lengthOf(restarted.storedRecords().find((record) => record.profiles).profiles, 2);
+      assert.lengthOf(restarted.storedRecords().find((record) => record.profiles).profiles, 1);
     }),
   ),
 );
 
-it.effect("keeps distinct verified identities even when their email matches", () =>
+it.effect("replaces a verified identity even when both logins have the same email", () =>
   provision(
     Effect.gen(function* () {
       const h = yield* makeHarness;
@@ -1192,7 +1188,7 @@ it.effect("keeps distinct verified identities even when their email matches", ()
       const changed = yield* h.phase("succeeded");
       assert.lengthOf(
         changed.methods!.filter((method) => method.id.startsWith("chatgpt-profile:")),
-        2,
+        1,
       );
     }),
   ),
@@ -1244,7 +1240,7 @@ it.effect(
     ),
 );
 
-it.effect("declined sharing on an older profile does not replace the active account", () =>
+it.effect("cannot reconnect a login that was replaced", () =>
   provision(
     Effect.gen(function* () {
       const h = yield* makeHarness;
@@ -1255,14 +1251,7 @@ it.effect("declined sharing on an older profile does not replace the active acco
       yield* h.changeAccount;
       yield* h.phase("succeeded");
       const before = h.storedRecords();
-      h.setIdentity("user-test", "hidden@example.test");
-      h.setCallbackClientId("oaiapp_test");
-      h.declineSharing();
-      yield* h.reconnectProfile("oaiapp_test");
-      assert.include(
-        (yield* h.phase("failed")).message!,
-        "existing ChatGPT connection is unchanged",
-      );
+      yield* Effect.flip(h.auth.controller.reconnectProfile!("chatgpt-profile:oaiapp_test"));
       assert.deepEqual(
         Option.getOrThrow(yield* h.auth.read),
         before.find((record) => record.clientId === "oaiapp_other_account"),
@@ -1335,14 +1324,13 @@ it.effect(
 );
 
 it.effect(
-  "reauth hints come from the selected profile, including after another profile logs out",
+  "reauthorization uses the current login's email after sign-out and discards its ID hint",
   () =>
     provision(
       Effect.gen(function* () {
         const h = yield* makeHarness;
         yield* h.signIn;
         yield* h.phase("succeeded");
-        const personal = Option.getOrThrow(yield* h.auth.read);
         h.setCallbackClientId("oaiapp_work");
         h.setIdentity("work-user", "work@example.test");
         yield* h.changeAccount;
@@ -1350,17 +1338,12 @@ it.effect(
         assert.isFalse(h.authorizationRequests[1]!.searchParams.has("id_token_hint"));
         assert.isFalse(h.authorizationRequests[1]!.searchParams.has("login_hint"));
         yield* h.auth.controller.logout(Effect.void);
-        h.setCallbackClientId("oaiapp_test");
-        h.setIdentity("user-test", "hidden@example.test");
-        yield* h.reconnectProfile("oaiapp_test");
+        yield* h.reconnectProfile("oaiapp_work");
         yield* h.phase("succeeded");
-        assert.strictEqual(
-          h.authorizationRequests[2]!.searchParams.get("id_token_hint"),
-          personal.idToken,
-        );
+        assert.isFalse(h.authorizationRequests[2]!.searchParams.has("id_token_hint"));
         assert.strictEqual(
           h.authorizationRequests[2]!.searchParams.get("login_hint"),
-          personal.email,
+          "work@example.test",
         );
       }),
     ),
@@ -1491,60 +1474,58 @@ it.effect(
     ),
 );
 
-it.effect(
-  "old localhost registrations retain their profile while a new client gets its own identity",
-  () =>
-    provision(
-      Effect.gen(function* () {
-        const bytes = new Map<string, Uint8Array>();
-        const h = yield* makeHarnessFor(instanceId, bytes);
-        yield* h.signIn;
-        yield* h.phase("succeeded");
-        for (const [key, value] of bytes) {
-          const record = JSON.parse(new TextDecoder().decode(value));
-          if (record.profiles)
-            bytes.set(
-              key,
-              new TextEncoder().encode(
-                JSON.stringify({
-                  ...record,
-                  profiles: record.profiles.map((profile: { redirectUri: string }) => ({
-                    ...profile,
-                    redirectUri: profile.redirectUri.replace("127.0.0.1", "localhost"),
-                  })),
-                }),
-              ),
-            );
-        }
-        h.setCallbackClientId("oaiapp_migrated");
-        h.setIdentity("new-client-subject", "hidden@example.test");
-        yield* h.signIn;
-        yield* h.phase("succeeded");
-        assert.strictEqual(
-          h.authorizationRequests[1]!.searchParams.get("client_id"),
-          "dynamic_agent_client",
-        );
-        assert.strictEqual(
-          new URL(h.authorizationRequests[1]!.searchParams.get("redirect_uri")!).hostname,
-          "127.0.0.1",
-        );
-        assert.strictEqual(Option.getOrThrow(yield* h.auth.read).subject, "new-client-subject");
-        const profiles = (yield* h.phase("succeeded")).methods!;
-        assert.isTrue(profiles.some((profile) => profile.id === "chatgpt-profile:oaiapp_test"));
-        assert.isTrue(profiles.some((profile) => profile.id === "chatgpt-profile:oaiapp_migrated"));
-        yield* h.signIn;
-        yield* h.phase("succeeded");
-        assert.strictEqual(
-          h.authorizationRequests[2]!.searchParams.get("client_id"),
-          "oaiapp_migrated",
-        );
-        assert.strictEqual(
-          h.authorizationRequests[2]!.searchParams.get("login_hint"),
-          "hidden@example.test",
-        );
-        assert.isTrue(h.authorizationRequests[2]!.searchParams.has("id_token_hint"));
-      }),
-    ),
+it.effect("replaces a legacy localhost registration when its migrated login succeeds", () =>
+  provision(
+    Effect.gen(function* () {
+      const bytes = new Map<string, Uint8Array>();
+      const h = yield* makeHarnessFor(instanceId, bytes);
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      for (const [key, value] of bytes) {
+        const record = JSON.parse(new TextDecoder().decode(value));
+        if (record.profiles)
+          bytes.set(
+            key,
+            new TextEncoder().encode(
+              JSON.stringify({
+                ...record,
+                profiles: record.profiles.map((profile: { redirectUri: string }) => ({
+                  ...profile,
+                  redirectUri: profile.redirectUri.replace("127.0.0.1", "localhost"),
+                })),
+              }),
+            ),
+          );
+      }
+      h.setCallbackClientId("oaiapp_migrated");
+      h.setIdentity("new-client-subject", "hidden@example.test");
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      assert.strictEqual(
+        h.authorizationRequests[1]!.searchParams.get("client_id"),
+        "dynamic_agent_client",
+      );
+      assert.strictEqual(
+        new URL(h.authorizationRequests[1]!.searchParams.get("redirect_uri")!).hostname,
+        "127.0.0.1",
+      );
+      assert.strictEqual(Option.getOrThrow(yield* h.auth.read).subject, "new-client-subject");
+      const profiles = (yield* h.phase("succeeded")).methods!;
+      assert.isFalse(profiles.some((profile) => profile.id === "chatgpt-profile:oaiapp_test"));
+      assert.isTrue(profiles.some((profile) => profile.id === "chatgpt-profile:oaiapp_migrated"));
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      assert.strictEqual(
+        h.authorizationRequests[2]!.searchParams.get("client_id"),
+        "oaiapp_migrated",
+      );
+      assert.strictEqual(
+        h.authorizationRequests[2]!.searchParams.get("login_hint"),
+        "hidden@example.test",
+      );
+      assert.isTrue(h.authorizationRequests[2]!.searchParams.has("id_token_hint"));
+    }),
+  ),
 );
 
 it.effect("primary completes OAuth and destination imports and owns the refresh session", () =>

@@ -196,6 +196,10 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     if (!Object.hasOwn(current.providerInstances, options.instanceId)) {
       return yield* failure("account", "This ChatGPT account was removed from MT Code.");
     }
+    const expiresAt = current.providerInstances[options.instanceId]?.expiresAt;
+    if (expiresAt !== undefined && Date.parse(expiresAt) <= (yield* Clock.currentTimeMillis)) {
+      return yield* failure("account", "This temporary ChatGPT connection has expired.");
+    }
   });
   let metadata: typeof Discovery.Type | undefined;
   const discover = Effect.gen(function* () {
@@ -395,7 +399,10 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     Effect.provideService(SecureRandom.SecureRandom, random),
     Effect.provideService(Digest.Digest, digest),
   );
-  const saveRegistration = Effect.fnUntraced(function* (profile: typeof Registration.Type) {
+  const saveRegistration = Effect.fnUntraced(function* (
+    profile: typeof Registration.Type,
+    replace = false,
+  ) {
     yield* requireConfiguredAccount;
     const saved = yield* readRegistrations;
     let connectionNumber = saved.profiles.length + 1;
@@ -411,7 +418,9 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         `Connection ${connectionNumber}`,
     };
     yield* encodeRegistration({
-      profiles: [profile, ...saved.profiles.filter((entry) => entry.clientId !== profile.clientId)],
+      profiles: replace
+        ? [profile]
+        : [profile, ...saved.profiles.filter((entry) => entry.clientId !== profile.clientId)],
       lastClientId: profile.clientId,
     }).pipe(
       Effect.flatMap((json) => registrationStore.set(new TextEncoder().encode(json))),
@@ -420,15 +429,11 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       ),
     );
   });
-  const save = Effect.fnUntraced(function* (record: CodexChatGptCredentials, activate = true) {
+  const save = Effect.fnUntraced(function* (record: CodexChatGptCredentials) {
     yield* requireConfiguredAccount;
-    const saved = yield* readSessions;
     yield* writeSessions({
-      activeClientId: activate ? record.clientId : saved.activeClientId,
-      sessions: [
-        ...saved.sessions.filter((session) => session.clientId !== record.clientId),
-        record,
-      ],
+      activeClientId: record.clientId,
+      sessions: [record],
     });
   });
   const clearTokens = Effect.gen(function* () {
@@ -538,6 +543,9 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     const savedRegistration = changingAccount
       ? undefined
       : registrations.profiles.find((profile) => profile.clientId === selectedClientId);
+    if (method.startsWith("chatgpt-profile:") && !savedRegistration) {
+      return yield* failure("account", "This saved ChatGPT connection is no longer available.");
+    }
     // Legacy localhost registrations cannot change on reauth; register 127.0.0.1 while preserving the verified account.
     const legacyCallback = savedRegistration?.redirectUri?.includes("//localhost:") === true;
     const registeredClientId = legacyCallback ? undefined : savedRegistration?.clientId;
@@ -765,26 +773,20 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       const scopes = tokens.scope.split(/\s+/).filter(Boolean);
       yield* withSessionLock(
         Effect.gen(function* () {
-          yield* saveRegistration({
+          const sharingEnabled = scopes.includes(REQUIRED_SCOPE);
+          if (!sharingEnabled && previous && previous.clientId !== clientId) return;
+          yield* saveRegistration({ clientId, redirectUri, sharingEnabled, ...identity }, true);
+          yield* save({
             clientId,
-            redirectUri,
-            sharingEnabled: scopes.includes(REQUIRED_SCOPE),
+            accessToken: tokens.access_token,
+            idToken: tokens.id_token!,
+            issuer: endpoints.issuer,
+            refreshToken: tokens.refresh_token ?? null,
+            expiresAt: (yield* Clock.currentTimeMillis) + tokens.expires_in * 1000,
+            earliestRefreshAt: earliest(tokens.earliest_refresh_at),
+            scopes,
             ...identity,
           });
-          yield* save(
-            {
-              clientId,
-              accessToken: tokens.access_token,
-              idToken: tokens.id_token!,
-              issuer: endpoints.issuer,
-              refreshToken: tokens.refresh_token ?? null,
-              expiresAt: (yield* Clock.currentTimeMillis) + tokens.expires_in * 1000,
-              earliestRefreshAt: earliest(tokens.earliest_refresh_at),
-              scopes,
-              ...identity,
-            },
-            scopes.includes(REQUIRED_SCOPE) || Option.isNone(yield* read),
-          );
         }),
       );
       if (!scopes.includes(REQUIRED_SCOPE))
@@ -940,7 +942,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     methods: Effect.gen(function* () {
       const saved = yield* readRegistrations;
       const active = Option.getOrUndefined(yield* read);
-      const sessions = (yield* readSessions).sessions;
       const current = saved.profiles.find(
         (profile) => profile.clientId === (active?.clientId ?? saved.lastClientId),
       );
@@ -963,9 +964,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         },
         ...profiles.slice(0, 30).map((profile) => ({
           id: profileMethodId(profile.clientId),
-          canRemove:
-            profile.subject === undefined &&
-            !sessions.some((session) => session.clientId === profile.clientId),
+          canRemove: profile.clientId !== active?.clientId,
           name: `${profile.email ?? "ChatGPT account"} · ${profile.connectionLabel}`,
           ...(profile.email ? { accountEmail: profile.email } : {}),
           description: "Reuse this account's original sign-in registration.",
@@ -1003,18 +1002,21 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
             const profile = saved.profiles.find(
               (entry) => profileMethodId(entry.clientId) === methodId,
             );
-            if (
-              !profile ||
-              profile.subject !== undefined ||
-              (yield* readSessions).sessions.some(
-                (session) => session.clientId === profile.clientId,
-              )
-            )
+            const sessions = yield* readSessions;
+            if (!profile || sessions.activeClientId === profile.clientId)
               return yield* failure(
                 "removeMethod",
-                "Only incomplete ChatGPT connections can be removed.",
+                "Sign out of the active ChatGPT connection before removing it.",
               );
             const profiles = saved.profiles.filter((entry) => entry.clientId !== profile.clientId);
+            if (sessions.sessions.some((session) => session.clientId === profile.clientId)) {
+              yield* writeSessions({
+                ...sessions,
+                sessions: sessions.sessions.filter(
+                  (session) => session.clientId !== profile.clientId,
+                ),
+              });
+            }
             yield* encodeRegistration({
               profiles,
               lastClientId:
@@ -1113,8 +1115,8 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
           "import",
           "The transferred identity conflicts with the saved ChatGPT connection.",
         );
-      yield* saveRegistration(registration);
-      yield* save(profile.credentials, true);
+      yield* saveRegistration(registration, true);
+      yield* save(profile.credentials);
     });
     return lock.withPermit(
       track(

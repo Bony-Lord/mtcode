@@ -49,7 +49,7 @@ import {
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type MouseEvent, type MouseEventHandler, type ReactNode } from "react";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
@@ -732,6 +732,8 @@ export function EnvironmentProviderSettings({
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const logoutProviderAccount = useAtomCommand(serverEnvironment.logoutProviderAccount);
+  const logoutProviderAuth = useAtomCommand(serverEnvironment.logoutProviderAuth);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider, {
     reportFailure: false,
   });
@@ -1189,7 +1191,11 @@ export function EnvironmentProviderSettings({
     setChangingVisibility(true);
     try {
       const hidden = !instance.hidden;
-      if ((await persistInstance(row.instanceId, { ...instance, hidden })) && hidden) {
+      if (
+        (await persistInstance(row.instanceId, { ...instance, hidden })) &&
+        hidden &&
+        selectedRow?.instanceId === row.instanceId
+      ) {
         setShowProviderSettings(true);
         setSelectedInstanceId(
           selectedAccounts.find((account) => account.instanceId !== row.instanceId)?.instanceId ??
@@ -1201,6 +1207,77 @@ export function EnvironmentProviderSettings({
     }
   };
 
+  const openAccountMenu = async (event: MouseEvent<HTMLButtonElement>, row: InstanceRow) => {
+    event.preventDefault();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const position =
+      event.clientX === 0 && event.clientY === 0
+        ? { x: bounds.left, y: bounds.bottom }
+        : { x: event.clientX, y: event.clientY };
+    const provider = serverProviders.find((candidate) => candidate.instanceId === row.instanceId);
+    const instance = row.explicitInstance ?? { driver: row.driver };
+    const managedLogin = row.driver === "codex" && readCodexSetupMode(instance.config) === "managed";
+    const result = await settlePromise(() =>
+      ensureLocalApi().contextMenu.show<"settings" | "visibility" | "limits" | "logout" | "delete">(
+        [
+          { id: "settings", label: "Настройки аккаунта" },
+          {
+            id: "visibility",
+            label: instance.hidden ? "Показать аккаунт" : "Скрыть аккаунт",
+            disabled: readOnly || changingVisibility,
+          },
+          ...(provider?.auth.subscriptionSharing
+            ? [{ id: "limits" as const, label: "Вход для лимитов Codex", disabled: readOnly }]
+            : []),
+          ...(provider?.auth.status === "authenticated" && (managedLogin || provider.accountLogin?.supportsLogout)
+            ? [{ id: "logout" as const, label: "Выйти из аккаунта", disabled: readOnly }]
+            : []),
+          ...(!row.isDefault && row.explicitInstance
+            ? [
+                {
+                  id: "delete" as const,
+                  label: "Удалить вход",
+                  destructive: true,
+                  disabled: readOnly,
+                },
+              ]
+            : []),
+        ],
+        position,
+      ),
+    );
+    if (result._tag !== "Success") return;
+    switch (result.value) {
+      case "settings":
+        setSelectedInstanceId(row.instanceId);
+        setShowProviderSettings(false);
+        break;
+      case "visibility":
+        await changeAccountVisibility(row);
+        break;
+      case "limits":
+        if (provider) setQuickQuotaLogin(provider);
+        break;
+      case "logout": {
+        if (readOnly) return;
+        const confirmed = await settlePromise(() => ensureLocalApi().dialogs.confirm(
+          row.isDefault && !managedLogin
+            ? "Выйти из аккаунта? Если этот вход используется в Codex CLI, там тоже потребуется войти снова."
+            : "Выйти из этого аккаунта? Для новых запросов потребуется войти снова.",
+          { variant: "destructive" },
+        ));
+        if (confirmed._tag !== "Success" || !confirmed.value) return;
+        const request = { environmentId, input: { instanceId: row.instanceId } };
+        if (managedLogin) await logoutProviderAuth(request);
+        else await logoutProviderAccount(request);
+        break;
+      }
+      case "delete":
+        if (!readOnly && !row.isDefault) await deleteInstance(row.instanceId, instance);
+        break;
+    }
+  };
+
   const stableUpdateModelPreferences = useStableCallback(updateModelPreferences);
   const stableToggleModelFavorite = useStableCallback(toggleModelFavorite);
   const actions: ProviderInstanceRowActions = {
@@ -1208,7 +1285,6 @@ export function EnvironmentProviderSettings({
     runProviderUpdate,
     updateInstance,
     enableInstance,
-    deleteInstance,
     resetDefaultInstance,
     writeProjectOverride,
     updateModelPreferences: stableUpdateModelPreferences,
@@ -1237,6 +1313,9 @@ export function EnvironmentProviderSettings({
         isDefault={row.isDefault}
         isDirty={row.isDirty === true}
         mode={mode}
+        onAccountContextMenu={
+          mode === "list" ? (event) => void openAccountMenu(event, row) : undefined
+        }
         selected={
           mode === "list" && !showProviderSettings && selectedRow?.instanceId === row.instanceId
         }
@@ -1555,13 +1634,23 @@ export function EnvironmentProviderSettings({
                   ) : (
                     <>
                       <SettingsSection title="Аккаунт">
+                        {selectedRow.driver === "codex" ? (
+                          <SettingsRow
+                            title="Способ входа"
+                            description={
+                              readCodexSetupMode(selectedRow.explicitInstance?.config) === "managed"
+                                ? "ChatGPT Sharing"
+                                : "Прямой вход Codex"
+                            }
+                          />
+                        ) : null}
                         <SettingsRow
                           title={
                             selectedRow.explicitInstance?.hidden
                               ? "Аккаунт скрыт"
                               : "Видимость аккаунта"
                           }
-                          description="Скрытый аккаунт убирается из списка моделей. Вход и история чатов сохраняются."
+                          description="Скрытый аккаунт убирается из списка моделей и лимитов. Вход и история чатов сохраняются."
                           control={
                             <Button
                               size="sm"
@@ -1575,6 +1664,33 @@ export function EnvironmentProviderSettings({
                             </Button>
                           }
                         />
+                        {selectedRow.explicitInstance?.expiresAt ? (
+                          <SettingsRow
+                            title="Временный вход"
+                            description={`Будет удалён ${new Date(selectedRow.explicitInstance.expiresAt).toLocaleString()}.`}
+                          />
+                        ) : null}
+                        {!selectedRow.isDefault && selectedRow.explicitInstance ? (
+                          <SettingsRow
+                            title="Удалить вход"
+                            description="Удаляет вход из MT Code. История чатов сохраняется."
+                            control={
+                              <Button
+                                size="sm"
+                                variant="ghost-destructive"
+                                disabled={readOnly}
+                                onClick={() =>
+                                  void deleteInstance(
+                                    selectedRow.instanceId,
+                                    selectedRow.explicitInstance!,
+                                  )
+                                }
+                              >
+                                Удалить вход
+                              </Button>
+                            }
+                          />
+                        ) : null}
                         {selectedProvider?.auth.subscriptionSharing ? (
                           <SettingsRow
                             title="Лимиты Codex"
@@ -1904,10 +2020,6 @@ interface ProviderInstanceRowActions {
     instanceId: ProviderInstanceId,
     next: ProviderInstanceConfig,
   ) => Promise<boolean>;
-  readonly deleteInstance: (
-    instanceId: ProviderInstanceId,
-    instance: ProviderInstanceConfig,
-  ) => Promise<boolean>;
   readonly resetDefaultInstance: (driverKind: ProviderDriverKind) => Promise<void>;
   readonly writeProjectOverride: (
     instanceId: ProviderInstanceId,
@@ -1934,6 +2046,7 @@ function ProviderInstanceRow({
   isDefault,
   isDirty,
   mode,
+  onAccountContextMenu,
   selected,
   readOnly,
   canWriteSettings,
@@ -1956,6 +2069,7 @@ function ProviderInstanceRow({
   readonly isDefault: boolean;
   readonly isDirty: boolean;
   readonly mode: "list" | "editor";
+  readonly onAccountContextMenu: MouseEventHandler<HTMLButtonElement> | undefined;
   readonly selected: boolean;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
@@ -2012,6 +2126,7 @@ function ProviderInstanceRow({
 
   return (
     <ProviderInstanceCard
+      onAccountContextMenu={onAccountContextMenu}
       environmentId={environmentId}
       secretSources={secretSources}
       acpProjects={acpProjects}
@@ -2144,11 +2259,6 @@ function ProviderInstanceRow({
         ) : null
       }
       onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
-      onDelete={
-        mode === "editor" && !isDefault
-          ? () => actions.deleteInstance(instanceId, instance)
-          : undefined
-      }
       onAddAccount={undefined}
       headerAction={
         mode === "editor" && isDefault && isDirty ? (

@@ -163,7 +163,9 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   const sharingRejectedInput = errorCode === CODEX_SHARING_UNSUPPORTED_CAPABILITY_CODE;
   const message = getThreadErrorBannerMessage(error);
   const sharingUnavailable = isCodexSharingEligibilityFailure(errorCode, message);
-  const modelAtCapacity = !chatGptLimit && isCodexModelAtCapacity(message);
+  const modelAtCapacity =
+    !chatGptLimit &&
+    (errorCode?.toLowerCase() === "serveroverloaded" || isCodexModelAtCapacity(message));
   const variant = errorClass === "usage_limit" || chatGptLimit ? "warning" : "error";
   const clipboardText = formatThreadErrorClipboardText({ error, ...copyContext });
   return (
@@ -196,11 +198,14 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
             </div>
           ) : sharingUnavailable ? (
             <p>
-              Этот аккаунт не допущен к ChatGPT sharing. Выберите обычный Codex или другой
-              подключённый аккаунт.
+              ChatGPT отклонил Sharing для этого входа. Доступ зависит от аккаунта и его рабочего
+              пространства. Для этого же аккаунта можно попробовать прямой вход Codex.
             </p>
           ) : modelAtCapacity ? (
-            <p>Модель перегружена. Для продолжения выберите другую модель.</p>
+            <p>
+              Модель перегружена для текущего подключения. Попробуйте позже или выберите другую
+              модель.
+            </p>
           ) : (
             <ExpandableText text={error} collapsedText={message} />
           )}

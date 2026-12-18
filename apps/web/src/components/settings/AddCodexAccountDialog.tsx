@@ -45,6 +45,9 @@ export function AddCodexAccountDialog({
   const update = useAtomCommand(serverEnvironment.updateSettings, "Add ChatGPT account");
   const [name, setName] = useState("");
   const [useSharing, setUseSharing] = useState(false);
+  const [expiration, setExpiration] = useState("never");
+  const [expirationDate, setExpirationDate] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const displayName = name.trim() ? `ChatGPT · ${name.trim()}` : "Аккаунт ChatGPT";
   const [instanceId, setInstanceId] = useState<ProviderInstanceId | null>(null);
   const [pending, setPending] = useState(false);
@@ -103,6 +106,14 @@ export function AddCodexAccountDialog({
 
   const createAccount = async () => {
     if (pending || !readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+    const now = Date.now();
+    const deadline =
+      expiration === "date" ? Date.parse(expirationDate) : now + Number(expiration) * 60_000;
+    if (expiration !== "never" && (!Number.isFinite(deadline) || deadline <= now)) {
+      setError("Выберите дату и время в будущем.");
+      return;
+    }
+    setError(null);
     setPending(true);
     const id = ProviderInstanceId.make(`codex_${randomUUID()}`);
     const result = await update({
@@ -116,6 +127,7 @@ export function AddCodexAccountDialog({
             driver: CODEX_DRIVER_KIND,
             displayName,
             enabled: true,
+            ...(expiration === "never" ? {} : { expiresAt: new Date(deadline).toISOString() }),
             ...(useSharing && settings.providerInstances[ProviderInstanceId.make("codex")]
               ? { settingsProfileId: ProviderInstanceId.make("codex") }
               : {}),
@@ -129,6 +141,8 @@ export function AddCodexAccountDialog({
     if (result._tag === "Success") {
       onAccountCreated?.(id, displayName);
       setInstanceId(id);
+    } else {
+      setError("Не удалось добавить вход Codex. Проверьте права и настройки подключения.");
     }
     setPending(false);
   };
@@ -146,7 +160,7 @@ export function AddCodexAccountDialog({
       <WizardPopup size="wide">
         <WizardHeader
           title={instanceId ? displayName : "Add ChatGPT account"}
-          description="Общая установка Codex и настройки основного профиля. Имя аккаунта заполнится после входа."
+          description="Для каждого аккаунта создаётся свой вход в Codex. Имя можно заполнить автоматически после входа."
         />
         <WizardPanel>
           {instanceId ? (
@@ -187,7 +201,7 @@ export function AddCodexAccountDialog({
               />
               <SettingsRow
                 title="Use ChatGPT Sharing"
-                description="Connect through an existing Sharing integration. Direct Codex sign-in supports native tools such as ImageGen on eligible accounts."
+                description="Способ подключения для этого входа. Sharing требует разрешения ChatGPT. Прямой вход использует Codex."
                 control={
                   <Switch
                     aria-label="Use ChatGPT Sharing"
@@ -197,6 +211,49 @@ export function AddCodexAccountDialog({
                   />
                 }
               />
+              <SettingsRow
+                title="Срок действия входа"
+                description="По истечении срока MT удалит вход. История чатов сохранится."
+                control={
+                  <select
+                    aria-label="Срок действия входа"
+                    className="rounded-md border bg-background px-2 py-1 text-sm"
+                    value={expiration}
+                    disabled={pending}
+                    onChange={(event) => {
+                      setExpiration(event.target.value);
+                      setError(null);
+                    }}
+                  >
+                    <option value="never">Бессрочно</option>
+                    <option value="60">Через час</option>
+                    <option value="480">Через 8 часов</option>
+                    <option value="1440">Через сутки</option>
+                    <option value="date">В указанное время</option>
+                  </select>
+                }
+              />
+              {expiration === "date" ? (
+                <SettingsRow
+                  title="Дата и время удаления"
+                  description="В часовом поясе этого устройства."
+                  control={
+                    <Input
+                      type="datetime-local"
+                      aria-label="Дата и время удаления"
+                      value={expirationDate}
+                      disabled={pending}
+                      onChange={(event) => setExpirationDate(event.target.value)}
+                      required
+                    />
+                  }
+                />
+              ) : null}
+              {error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              ) : null}
               <MultipleAccountsNote environmentId={environmentId} driver={CODEX_DRIVER_KIND} />
             </form>
           )}

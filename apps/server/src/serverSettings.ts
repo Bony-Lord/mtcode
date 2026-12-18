@@ -42,6 +42,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -56,6 +57,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Semaphore from "effect/Semaphore";
@@ -76,6 +78,8 @@ import {
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import { keyForBinding } from "./provider/ProviderCredentialStore.ts";
 import { withChatGptSessionLock } from "./provider/CodexChatGptSessionLock.ts";
+import { isolatedCodexLoginHome } from "./provider/Drivers/CodexHomeLayout.ts";
+import { codexQuotaInstanceId } from "@t3tools/shared/usageLimits";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
@@ -299,7 +303,7 @@ export function applyProviderInstanceMutation(
       providerInstances: providerOverrides,
     };
   }
-  return {
+  const updated = {
     ...settings,
     providerInstances,
     providerRuntimeModeDefaults,
@@ -309,6 +313,16 @@ export function applyProviderInstanceMutation(
     fallbackModelSelection:
       settings.fallbackModelSelection?.instanceId === id ? null : settings.fallbackModelSelection,
   };
+  const quotaId = entry.driver === "codex" ? codexQuotaInstanceId(id) : undefined;
+  const quota = quotaId === undefined ? undefined : providerInstances[quotaId];
+  return quotaId &&
+    quota?.driver === "codex" &&
+    typeof quota.config === "object" &&
+    quota.config !== null &&
+    "usageProfile" in quota.config &&
+    quota.config.usageProfile === true
+    ? applyProviderInstanceMutation(updated, { operation: "remove", instanceId: quotaId })
+    : updated;
 }
 
 const secretProviderConfigGuards = new Map(
@@ -810,7 +824,7 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1408,6 +1422,23 @@ const make = Effect.gen(function* () {
           Object.hasOwn(current.providerInstances, removedInstanceId) &&
           current.providerInstances[removedInstanceId]?.driver === "codex" &&
           !Object.hasOwn(next.providerInstances, removedInstanceId);
+        const isolatedAuthPaths = forgetChatGpt
+          ? [removedInstanceId!, codexQuotaInstanceId(removedInstanceId!)].flatMap((id) => {
+              const entry = current.providerInstances[id];
+              if (entry?.driver !== "codex" || Object.hasOwn(next.providerInstances, id)) return [];
+              const config = entry.config as
+                | { readonly isolatedLogin?: boolean; readonly usageProfile?: boolean }
+                | undefined;
+              return config?.isolatedLogin || config?.usageProfile
+                ? [
+                    pathService.join(
+                      isolatedCodexLoginHome(pathService, stateDir, id, config.usageProfile),
+                      "auth.json",
+                    ),
+                  ]
+                : [];
+            })
+          : [];
         const credentialKeys = forgetChatGpt
           ? yield* Effect.forEach(["codex-chatgpt", "codex-chatgpt-registration"], (namespace) =>
               keyForBinding(namespace, removedInstanceId),
@@ -1431,9 +1462,34 @@ const make = Effect.gen(function* () {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
             }
-            const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
+            const removedAuthFiles: Array<{ path: string; bytes: Uint8Array }> = [];
+            const writeExit = yield* Effect.gen(function* () {
+              for (const authPath of isolatedAuthPaths) {
+                if (!(yield* fs.exists(authPath))) continue;
+                const bytes = yield* fs.readFile(authPath);
+                yield* fs.remove(authPath, { force: true });
+                removedAuthFiles.push({ path: authPath, bytes });
+              }
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ServerSettingsError({
+                    settingsPath,
+                    operation: "remove-stale-secret",
+                    providerInstanceId: removedInstanceId,
+                    cause,
+                  }),
+              ),
+              Effect.andThen(writeSettingsAtomically(next)),
+              Effect.exit,
+            );
             if (Exit.isFailure(writeExit)) {
               yield* rollbackSecretChanges;
+              for (const { path, bytes } of removedAuthFiles) {
+                yield* fs
+                  .writeFile(path, bytes, { mode: 0o600, flag: "wx" })
+                  .pipe(Effect.ignore({ log: true }));
+              }
               return yield* Effect.failCause(writeExit.cause);
             }
             return materializedExit.value;
@@ -1566,7 +1622,63 @@ const make = Effect.gen(function* () {
 
     const startup = Effect.gen(function* () {
       yield* startWatcher;
-      yield* reloadSettings;
+      const changes = yield* PubSub.subscribe(changesPubSub).pipe(
+        Effect.provideService(Scope.Scope, watcherScope),
+      );
+      const { settings } = yield* reloadSettings;
+      yield* Stream.concat(Stream.succeed(settings), Stream.fromSubscription(changes)).pipe(
+        Stream.switchMap((current) =>
+          Stream.fromEffect(
+            Effect.gen(function* () {
+              const expirations = Object.entries(current.providerInstances).flatMap(
+                ([id, instance]) =>
+                  instance.driver === "codex" && id !== "codex" && instance.expiresAt !== undefined
+                    ? [
+                        {
+                          id: ProviderInstanceId.make(id),
+                          at: instance.expiresAt,
+                          deadline: Date.parse(instance.expiresAt),
+                        },
+                      ]
+                    : [],
+              );
+              if (!expirations.length) return;
+              const nextDeadline = expirations.reduce(
+                (earliest, entry) => Math.min(earliest, entry.deadline),
+                Infinity,
+              );
+              yield* Effect.sleep(
+                Duration.millis(Math.max(0, nextDeadline - (yield* Clock.currentTimeMillis))),
+              );
+              yield* Effect.gen(function* () {
+                const now = yield* Clock.currentTimeMillis;
+                for (const entry of expirations) {
+                  if (entry.deadline > now) continue;
+                  yield* updateAndPersistSettings(
+                    {},
+                    (latest) =>
+                      Effect.succeed(
+                        latest.providerInstances[entry.id]?.expiresAt === entry.at
+                          ? applyProviderInstanceMutation(latest, {
+                              operation: "remove",
+                              instanceId: entry.id,
+                            })
+                          : latest,
+                      ),
+                    entry.id,
+                  ).pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning("Could not expire Codex login", cause),
+                    ),
+                  );
+                }
+              }).pipe(Effect.repeat(Schedule.spaced("30 seconds")));
+            }),
+          ),
+        ),
+        Stream.runDrain,
+        Effect.forkIn(watcherScope),
+      );
     });
 
     const startupExit = yield* Effect.exit(startup);
@@ -1596,6 +1708,19 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
             yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+            if (
+              mutation.operation !== "remove" &&
+              mutation.instance.expiresAt !== undefined &&
+              (mutation.instance.driver !== "codex" ||
+                mutation.instanceId === "codex" ||
+                Date.parse(mutation.instance.expiresAt) <= (yield* Clock.currentTimeMillis))
+            ) {
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "create-provider-instance",
+                providerInstanceId: mutation.instanceId,
+              });
+            }
             const patched = applyServerSettingsPatch(current, patch);
             return applyProviderInstanceMutation(patched, mutation);
           }),

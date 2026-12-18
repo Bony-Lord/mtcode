@@ -2,13 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthProvidersManageScope,
   ProviderDriverKind,
-  ProviderInstanceId,
   type EnvironmentId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { providerUsageDisplaySource } from "@t3tools/shared/usageLimits";
+import { codexQuotaInstanceId, providerUsageDisplaySource } from "@t3tools/shared/usageLimits";
 import { useState } from "react";
-import * as Hash from "effect/Hash";
 import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
@@ -32,14 +30,7 @@ export function CodexUsageSignInDialog({
   readonly managed: ServerProvider;
   readonly onClose: () => void;
 }) {
-  const instanceId = ProviderInstanceId.make(
-    managed.instanceId.length <= 58
-      ? "quota-" + managed.instanceId
-      : "quota-" +
-          managed.instanceId.slice(0, 48) +
-          "-" +
-          (Hash.string(managed.instanceId) >>> 0).toString(36),
-  );
+  const instanceId = codexQuotaInstanceId(managed.instanceId);
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const providers = config?.providers ?? [];
   const profile = providers.find((provider) => provider.instanceId === instanceId);

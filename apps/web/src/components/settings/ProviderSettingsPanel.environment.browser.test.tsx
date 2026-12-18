@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
   toggleFavorite: vi.fn(),
   mutateProviderInstance: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
+  showContextMenu: vi.fn(),
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -83,7 +84,10 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     })[command.label ?? ""] ?? vi.fn()) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => {
-  const api = { dialogs: { confirm: state.confirm } };
+  const api = {
+    dialogs: { confirm: state.confirm },
+    contextMenu: { show: state.showContextMenu },
+  };
   return {
     ...(await original()),
     readLocalApi: (() => api) as never,
@@ -227,7 +231,7 @@ function panel(options?: {
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const select = (name: string) => button(`Select ${name}`);
-const deleteButton = (id: string) => button(`Delete instance ${id}`);
+const deleteButton = () => button("Удалить вход");
 // The section header and the end of the provider list both offer Add provider.
 
 async function setup() {
@@ -245,6 +249,7 @@ async function setup() {
   state.toggleFavorite.mockReset();
   state.mutateProviderInstance.mockReset().mockResolvedValue(AsyncResult.success({}));
   state.confirm.mockReset().mockResolvedValue(false);
+  state.showContextMenu.mockReset().mockResolvedValue(null);
   state.refresh.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.updateProvider.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.uninstall.mockReset().mockResolvedValue(AsyncResult.success({}));
@@ -285,7 +290,7 @@ describe("EnvironmentProviderSettings routing", () => {
     state.settings = {
       ...DEFAULT_UNIFIED_SETTINGS,
       providerInstances: {
-        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: false },
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: false, hidden: true },
         [customId]: {
           driver: ProviderDriverKind.make("codex"),
           enabled: true,
@@ -299,18 +304,16 @@ describe("EnvironmentProviderSettings routing", () => {
     };
     await using _screen = await render(panel());
     await userEvent.click(select("Work"));
-    await userEvent.click(deleteButton(customId));
+    state.confirm.mockResolvedValue(true);
+    await userEvent.click(deleteButton());
     expect(state.mutateProviderInstance).toHaveBeenLastCalledWith({
       operation: "remove",
       instanceId: customId,
     });
-    await vi.waitFor(() =>
-      expect(state.updateSettings).toHaveBeenLastCalledWith({
-        providerRuntimeModeDefaults: { [customId]: null },
-      }),
-    );
+    expect(state.updateSettings).not.toHaveBeenCalled();
 
     state.mutateProviderInstance.mockClear();
+    await userEvent.click(button("Отключённые и скрытые профили"));
     await userEvent.click(select("Codex"));
     await userEvent.click(button("Reset Codex provider settings to default"));
     const [resetMutation, resetPatch] = state.mutateProviderInstance.mock.lastCall ?? [];
@@ -527,6 +530,35 @@ describe("EnvironmentProviderSettings routing", () => {
 });
 
 describe("EnvironmentProviderSettings provider list", () => {
+  it("uses the account under the pointer when deleting from its context menu", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        [customId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Work",
+        },
+      },
+    };
+    state.confirm.mockResolvedValue(true);
+    state.showContextMenu.mockResolvedValue("delete");
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+    await userEvent.click(select("Work"), { button: "right" });
+    expect(state.showContextMenu).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ id: "delete", destructive: true })]),
+      expect.any(Object),
+    );
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
+        operation: "remove",
+        instanceId: customId,
+      }),
+    );
+  });
+
   it("selects a provider when its row is clicked near the edge", async () => {
     await setup();
     await setProviders([provider()]);
@@ -608,7 +640,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
       },
     };
     await using _screen = await render(panel({ targetInstanceId: customId }));
-    const remove = page.getByRole("button", { name: `Delete instance ${customId}` });
+    const remove = deleteButton();
     await userEvent.click(remove);
 
     expect(state.mutateProviderInstance).not.toHaveBeenCalled();

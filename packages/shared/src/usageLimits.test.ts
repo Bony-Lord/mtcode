@@ -16,6 +16,7 @@ import {
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
   collectLimitAccounts,
+  codexQuotaInstanceId,
   collectExternalUsageLinks,
   collectLimitNotices,
   collectLimitPools,
@@ -187,6 +188,23 @@ it("displays native Codex quota only for the selected ChatGPT account and unambi
     },
   });
   expect(providerUsageDisplaySource(managed, [managed, native])).toBe(native);
+  const hidden = { ...native, hidden: true };
+  const dedicated = { ...hidden, instanceId: codexQuotaInstanceId(managed.instanceId) };
+  expect(providerUsageDisplaySource(managed, [managed, hidden])).toBe(managed);
+  expect(providerUsageDisplaySource(managed, [managed, dedicated])).toBe(dedicated);
+  const accounts = (providers: ServerProvider[]) =>
+    collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("local"),
+          { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+        ],
+      ]),
+    );
+  expect(accounts([hidden, dedicated])).toEqual([]);
+  expect(accounts([managed, dedicated])).toMatchObject([
+    { key: `local:${managed.instanceId}`, redeem: { input: { instanceId: dedicated.instanceId } } },
+  ]);
   const otherAccount = { ...native, auth: { ...native.auth, email: "smith@example.test" } };
   expect(providerUsageDisplaySource(managed, [managed, otherAccount])).toBe(managed);
   const otherWorkspace = {

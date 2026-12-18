@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
 const PROVIDER_SLUG_MAX_CHARS = 64;
@@ -96,6 +96,13 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   hidden: Schema.optionalKey(Schema.Boolean),
+  expiresAt: Schema.optionalKey(
+    IsoDateTime.check(
+      Schema.makeFilter(
+        (value) => Number.isFinite(Date.parse(value)) || "Expected a valid expiration timestamp",
+      ),
+    ),
+  ),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
@@ -169,6 +176,11 @@ export function resolveProviderInstanceProfiles(
         : {};
     delete config.homePath;
     delete config.shadowHomePath;
+    if (own.driver === "codex") {
+      delete config.setupMode;
+      delete config.isolatedLogin;
+      delete config.usageProfile;
+    }
     for (const key of Object.keys(config)) {
       if (/api.?key|token|secret|password|credential|^auth/i.test(key)) delete config[key];
     }
